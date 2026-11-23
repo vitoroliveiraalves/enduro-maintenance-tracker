@@ -199,6 +199,24 @@ test('totals off by more than the tolerance → asked to save anyway', async ({ 
   await page.waitForURL(`/bikes/${bikeId}`)
 })
 
+test('km above the reading before the invoice date → a warning the rider can accept (that reading may be the mistake)', async ({ page }) => {
+  const { bikeId } = await freshRiderWithBike(page)
+  await upload(page, GARAGE)
+  await expect(page.getByTestId('inv-line')).toHaveCount(3, { timeout: 15_000 })
+  await expect(page.getByTestId('inv-km')).toHaveValue('3500')
+  await page.getByTestId('inv-km').fill('3600') // above 6 Oct's 3500 km, below the later 3700 km
+  await page.getByTestId('confirm').click()
+  const warn = page.getByTestId('above-reading')
+  await expect(warn).toContainText("On 6 Oct the bike had 3500 km — the service can't be at 3600 km")
+  await expect(warn).toContainText('If that reading was wrong (fixed later), you can still save.')
+  await expect(page.getByTestId('inv-error')).toHaveCount(0)
+  await expect(page).toHaveURL(/\/invoice\//)
+  await page.getByTestId('force-reading').click()
+  await page.waitForURL(`/bikes/${bikeId}`)
+  const svcs = (await (await page.request.get('/api/services')).json()) as Array<{ documentId: string | null; km: number | null }>
+  expect(svcs.filter((s) => s.documentId).map((s) => s.km)).toEqual([3600])
+})
+
 test('a receipt QR (not an invoice) does not block the upload: photo kept, notice shown', async ({ page }) => {
   await freshRiderWithBike(page)
   await upload(page, RECEIPT)

@@ -108,6 +108,8 @@ let formFor: string | null = null // status the form was filled from
 const busy = ref(false)
 const error = ref('')
 const mismatch = ref<number | null>(null)
+/** The service's meters are above the reading on its day: the rider may still save. */
+const readingWarn = ref<string | null>(null)
 const askDiscard = ref(false)
 // Changing a saved invoice: the review form, filled with what is saved; Save replaces it in one go.
 const changing = ref(false)
@@ -283,6 +285,7 @@ async function startChange() {
   if (!f) return
   error.value = ''
   mismatch.value = null
+  readingWarn.value = null
   garageName.value = f.garageName ?? ''
   nif.value = doc.value!.supplierNif ?? ''
   number.value = doc.value!.number ?? ''
@@ -320,6 +323,7 @@ function cancelChange() {
   keepItems = false
   error.value = ''
   mismatch.value = null
+  readingWarn.value = null
 }
 
 async function deleteInvoice() {
@@ -368,10 +372,17 @@ async function retryRead() {
   }
 }
 
-async function confirm(force = false) {
+/** What the rider already accepted on this save attempt ("Save anyway"); reset by a plain Save. */
+let accepted = { totals: false, reading: false }
+
+async function confirm(accept?: 'totals' | 'reading') {
   if (busy.value) return
   error.value = ''
-  if (!force) mismatch.value = null
+  if (!accept) {
+    mismatch.value = null
+    readingWarn.value = null
+    accepted = { totals: false, reading: false }
+  } else accepted[accept] = true
   const r = t.value.review
   if (!bikeId.value) return void (error.value = r.pickBike)
   if (!lines.value.length) return void (error.value = r.oneLine)
@@ -408,7 +419,8 @@ async function confirm(force = false) {
       garageName: garageName.value.trim(),
       ...(isQr.value ? {} : { supplierNif: nif.value.trim(), number: number.value.trim() }),
       lines: out,
-      forceTotals: force,
+      forceTotals: accepted.totals,
+      ...(accepted.reading ? { confirmAboveReading: true } : {}),
       ...(changing.value ? { replace: true } : {}),
     })
     confirmClientId = crypto.randomUUID()
@@ -424,8 +436,11 @@ async function confirm(force = false) {
     store.setLast(bikeId.value)
     await navigateTo(`/bikes/${bikeId.value}`)
   } catch (e) {
-    const { data } = e as { data?: { error?: string; diffCents?: number; statusMessage?: string } }
+    const { data } = e as { data?: { error?: string; diffCents?: number; statusMessage?: string; data?: { warn?: string } } }
+    mismatch.value = null
+    readingWarn.value = null
     if (data?.error === 'totals-mismatch') mismatch.value = data.diffCents ?? 0
+    else if (data?.data?.warn === 'above-reading') readingWarn.value = serverText(data.statusMessage ?? '')
     else if (statusOf(e) === 409) {
       // Saved already (a retry after a lost answer, or another tab): that is what the rider wanted.
       useToast().show(r.alreadySaved)
@@ -743,7 +758,12 @@ async function discard() {
 
             <div v-if="mismatch !== null" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="totals-mismatch">
               <p class="text-warn-text">{{ t.review.mismatch(money(Math.abs(mismatch)), mismatch < 0) }}</p>
-              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="force-save" @click="confirm(true)">{{ t.review.saveAnyway }}</button>
+              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="force-save" @click="confirm('totals')">{{ t.review.saveAnyway }}</button>
+            </div>
+            <div v-if="readingWarn" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="above-reading">
+              <p class="text-warn-text">{{ readingWarn }}</p>
+              <p class="mt-1 text-muted">{{ t.review.aboveReading }}</p>
+              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="force-reading" @click="confirm('reading')">{{ t.review.saveAnyway }}</button>
             </div>
             <p v-if="error" role="alert" class="mt-3 text-sm text-danger-text" data-testid="inv-error">{{ error }}</p>
 
@@ -752,7 +772,7 @@ async function discard() {
               class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60 active:scale-95 transition-transform"
               :disabled="busy || !bikes.length"
               data-testid="confirm"
-              @click="confirm(false)"
+              @click="confirm()"
             >
               {{ busy ? t.common.saving : confirmLabel }}
             </button>

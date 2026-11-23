@@ -107,7 +107,7 @@ export async function confirmInvoice(doc: Document, bike: Bike, raw: unknown): P
     const itemIds = [...new Set(lines.flatMap((l) => l.itemIds))]
     let serviceId: string | null = null
     if (itemIds.length) {
-      serviceId = await insertService(bike, { clientId, at, hoursTenths, km, by: 'garage', garageName, itemIds, documentId: fresh.id }, tx)
+      serviceId = await insertService(bike, { clientId, at, hoursTenths, km, by: 'garage', garageName, itemIds, documentId: fresh.id, confirmAboveReading: raw.confirmAboveReading === true }, tx)
       if (!serviceId) throw alreadySaved()
     }
 

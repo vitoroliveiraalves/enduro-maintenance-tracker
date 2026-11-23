@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { categoryLabel, itemLabel } from '~/lib/server-text'
+import { categoryLabel, itemLabel, serverText } from '~/lib/server-text'
 import { parseCents, parseDecimal, todayLocal } from '~/lib/parse-number'
 import { errorMessage } from '~/offline/outbox'
 import { mergeUseLines, overdrawn } from '~/lib/parts-used'
@@ -38,6 +38,8 @@ const topUpMlText = ref('')
 const categoryId = ref('')
 const categories = ref<Category[]>([])
 const error = ref('')
+/** The meters are above the reading on the service's day: the rider may still save. */
+const readingWarn = ref('')
 const busy = ref(false)
 // Parts used: the shelf (without parts still queued offline: the server does not know their ids yet),
 // the rider's choice per part, and the parts added by hand with "Add from shelf".
@@ -104,6 +106,7 @@ watch(
     isTopUp.value = false
     topUpMlText.value = ''
     error.value = ''
+    readingWarn.value = ''
     use.value = {}
     addedIds.value = []
     addQuery.value = ''
@@ -156,9 +159,10 @@ watch(isTopUp, (topUp) => {
 
 watch(topUpMlText, syncTopUpShelfQty)
 
-async function save() {
+async function save(confirmAboveReading = false) {
   if (busy.value || !props.itemId) return
   error.value = ''
+  readingWarn.value = ''
   const h = hoursText.value.trim() ? parseDecimal(hoursText.value) : null
   const k = kmText.value.trim() ? parseDecimal(kmText.value) : null
   if ((hoursText.value.trim() && (h === null || h < 0)) || (kmText.value.trim() && (k === null || k < 0))) {
@@ -201,13 +205,16 @@ async function save() {
       ...(notesText.value.trim() ? { notes: notesText.value.trim() } : {}),
       ...(partsUsed.length ? { partsUsed } : {}),
       ...(cents !== null ? { expenses: [{ amountCents: cents, categoryId: categoryId.value, description: itemName.value }] } : {}),
+      ...(confirmAboveReading ? { confirmAboveReading: true } : {}),
     }, { queue: true })
     const savedTopUp = isTopUp.value
     clientId = crypto.randomUUID()
     open.value = false
     emit('saved', detail, { topUp: savedTopUp })
   } catch (e) {
-    error.value = errorMessage(e, t.value.markDone.failed)
+    const data = (e as { data?: { statusMessage?: string; data?: { warn?: string } } }).data
+    if (data?.data?.warn === 'above-reading' && data.statusMessage) readingWarn.value = serverText(data.statusMessage)
+    else error.value = errorMessage(e, t.value.markDone.failed)
   } finally {
     busy.value = false
   }
@@ -218,7 +225,7 @@ const field = 'mt-1 block w-full rounded-xl bg-bg px-3 py-3 text-base normal-cas
 
 <template>
   <Sheet v-model:open="open" :title="t.markDone.title(itemName)" testid="mark-done-sheet">
-    <form @submit.prevent="save" @input="error = ''" @change="error = ''">
+    <form @submit.prevent="save()" @input="error = ''; readingWarn = ''" @change="error = ''; readingWarn = ''">
       <div class="mb-3 flex gap-1.5" role="radiogroup" :aria-label="t.markDone.modeLabel">
         <button
           type="button"
@@ -380,6 +387,11 @@ const field = 'mt-1 block w-full rounded-xl bg-bg px-3 py-3 text-base normal-cas
         <input v-model="notesText" maxlength="500" autocomplete="off" :placeholder="t.markDone.notesPh" data-testid="md-notes" :class="field">
       </label>
       <p v-if="error" role="alert" class="mt-3 text-sm text-danger-text" data-testid="md-error">{{ error }}</p>
+      <div v-if="readingWarn" role="alert" class="mt-3 border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="md-above-reading">
+        <p class="text-warn-text">{{ readingWarn }}</p>
+        <p class="mt-1 text-muted">{{ t.markDone.aboveReading }}</p>
+        <button type="button" class="mt-2 bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="md-force-reading" @click="save(true)">{{ t.markDone.saveAnyway }}</button>
+      </div>
       <button type="submit" :disabled="busy || shelfLoading" class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60" data-testid="md-save">{{ t.common.save }}</button>
     </form>
   </Sheet>

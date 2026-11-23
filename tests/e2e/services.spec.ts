@@ -181,3 +181,28 @@ test('top-up inside Mark done logs oil added and consumption without resetting s
   await expect(page.getByTestId('item-topup-summary')).toContainText('500 ml')
   await expect(page.getByTestId('item-topup-rate')).toHaveText('0.50 L / 1 000 km')
 })
+
+test('mark done above the reading on its day → a warning the rider can accept', async ({ page }) => {
+  await signUpFresh(page)
+  const day = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10)
+  const res = await page.request.post('/api/bikes', { data: bikeBody('Warn Bike', [{ name: 'Gearbox oil', everyHoursTenths: 150 }]) })
+  expect(res.ok()).toBeTruthy()
+  const bikeId = ((await res.json()) as { id: string }).id
+  const r = await page.request.post('/api/readings', { data: { clientId: crypto.randomUUID(), bikeId, at: `${day(10)}T10:00:00Z`, hoursTenths: 1300, km: 3500 } })
+  expect(r.ok()).toBeTruthy()
+
+  await page.goto(`/bikes/${bikeId}`)
+  await page.getByTestId('item-row').filter({ hasText: 'Gearbox oil' }).click()
+  await page.getByTestId('mark-done').click()
+  await page.getByTestId('md-date').fill(day(5))
+  await page.getByTestId('md-hours').fill('130')
+  await page.getByTestId('md-km').fill('3600') // above the 3500 km read 10 days ago, below today's 3812
+  await page.getByTestId('md-save').click()
+  const warn = page.getByTestId('md-above-reading')
+  await expect(warn).toContainText("the bike had 3500 km — the service can't be at 3600 km")
+  await expect(page.getByTestId('md-error')).toHaveCount(0)
+  await page.getByTestId('md-force-reading').click()
+  await expect(page.getByTestId('mark-done-sheet')).toHaveCount(0)
+  const svcs = (await (await page.request.get(`/api/services?bikeId=${bikeId}`)).json()) as Array<{ km: number | null }>
+  expect(svcs.map((s) => s.km)).toContain(3600)
+})

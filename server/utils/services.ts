@@ -1,5 +1,6 @@
 import { keepCounted } from '../../shared/utils/meters'
 import { and, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { createError } from 'h3'
 import { db } from '../db/client'
 import { bikes, expenseItems, expenses, maintenanceItems, meterReadings, partMovements, parts, serviceItems, services } from '../db/schema'
 import type { Bike, Service } from '../db/schema'
@@ -50,12 +51,20 @@ export async function createService(bike: Bike, raw: unknown) {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+/** `data.warn` on the 400 below: the rider may look again and resend with `confirmAboveReading: true`. */
+export const ABOVE_READING = 'above-reading'
+
+const aboveReading = (msg: string) => createError({ statusCode: 400, statusMessage: msg, data: { warn: ABOVE_READING } })
+
 /**
- * A service can't have more hours/km than the bike had on its day: the latest
+ * A service shouldn't have more hours/km than the bike had on its day: the latest
  * reading on or before `at` caps it (a later reading must not make a backdated
  * service look fresher — Review Focus 2). No reading by then → nothing to check.
+ * That reading may itself be the mistake (corrected by a later one), so the rider
+ * has the last word: `confirmAboveReading` skips the check.
  */
-export async function assertNotAboveMetersOn(bike: Bike, at: string, done: { hoursTenths: number | null; km: number | null }, t: Tx = db) {
+export async function assertNotAboveMetersOn(bike: Bike, at: string, done: { hoursTenths: number | null; km: number | null }, t: Tx = db, confirmAboveReading = false) {
+  if (confirmAboveReading) return
   if (done.hoursTenths == null && done.km == null) return
   const endOfDay = new Date(new Date(`${at}T00:00:00Z`).getTime() + 86_400_000)
   const [r] = await t
@@ -67,9 +76,9 @@ export async function assertNotAboveMetersOn(bike: Bike, at: string, done: { hou
   if (!r) return
   const on = `On ${r.at.getUTCDate()} ${MONTHS[r.at.getUTCMonth()]}`
   if (done.hoursTenths != null && r.hoursTenths !== null && done.hoursTenths > r.hoursTenths) {
-    throw bad(`${on} the bike had ${(r.hoursTenths / 10).toFixed(1)} h — the service can't be at ${(done.hoursTenths / 10).toFixed(1)} h`)
+    throw aboveReading(`${on} the bike had ${(r.hoursTenths / 10).toFixed(1)} h — the service can't be at ${(done.hoursTenths / 10).toFixed(1)} h`)
   }
-  if (done.km != null && r.km !== null && done.km > r.km) throw bad(`${on} the bike had ${r.km} km — the service can't be at ${done.km} km`)
+  if (done.km != null && r.km !== null && done.km > r.km) throw aboveReading(`${on} the bike had ${r.km} km — the service can't be at ${done.km} km`)
 }
 
 /**
@@ -88,7 +97,8 @@ export async function insertService(bike: Bike, raw: unknown, tx: Tx): Promise<s
   const { hoursTenths, km } = countedMeters(bike.meters, raw)
   const current = await latestReading(bike.id, userId)
   if (current) assertNotAboveMeters('Service', { hoursTenths, km }, current)
-  await assertNotAboveMetersOn(bike, at, { hoursTenths, km }, tx)
+  if (raw.confirmAboveReading !== undefined && typeof raw.confirmAboveReading !== 'boolean') throw bad('Invalid confirmAboveReading')
+  await assertNotAboveMetersOn(bike, at, { hoursTenths, km }, tx, raw.confirmAboveReading === true)
   if (raw.by !== 'diy' && raw.by !== 'garage') throw bad('Invalid by')
   const garageName = raw.by === 'garage' && raw.garageName != null && raw.garageName !== '' ? str(raw.garageName, 'garageName') : null
   const notes = raw.notes == null || raw.notes === '' ? null : str(raw.notes, 'notes', 500)

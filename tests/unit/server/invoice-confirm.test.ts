@@ -208,6 +208,22 @@ describe('meters on the service date (Review Focus 2)', () => {
     expect(await db.select().from(expenses)).toHaveLength(0)
   })
 
+  it('the 400 is a warning the rider can accept: data.warn, then confirmAboveReading saves', async () => {
+    const doc = await makeDoc()
+    await expect(confirmInvoice(doc, bike, body({ at: day(5), hoursTenths: 1300, km: 3700 }))).rejects.toMatchObject({
+      statusCode: 400,
+      data: { warn: 'above-reading' },
+    })
+    const ok = await confirmInvoice(doc, bike, body({ at: day(5), hoursTenths: 1350, km: 3700, confirmAboveReading: true }))
+    expect(ok.status).toBe(200)
+    const [svc] = await db.select().from(services).where(eq(services.documentId, doc.id))
+    expect(svc).toMatchObject({ hoursTenths: 1350, km: 3700 })
+  })
+
+  it('confirmAboveReading does not lift the cap of the latest reading', async () => {
+    await expect(confirmInvoice(await makeDoc(), bike, body({ at: day(5), hoursTenths: 1300, km: 3900, confirmAboveReading: true }))).rejects.toMatchObject({ statusCode: 400 })
+  })
+
   it('equal to, or below, the reading before the date is fine', async () => {
     expect((await confirmInvoice(await makeDoc(), bike, body({ at: day(5), hoursTenths: 1305, km: 3600 }))).status).toBe(200)
     expect((await confirmInvoice(await makeDoc(), bike, body({ at: day(5), hoursTenths: 1250, km: 3500 }))).status).toBe(200)

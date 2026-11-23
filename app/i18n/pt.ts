@@ -8,8 +8,11 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 const what = (w: 'meters' | 'hours' | 'km') => (w === 'meters' ? 'horas e km' : w === 'hours' ? 'horas' : 'km')
 const exact = (s: string) => new RegExp(`^${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
+const PT_MONTHS: Record<string, string> = { Jan: 'jan', Feb: 'fev', Mar: 'mar', Apr: 'abr', May: 'mai', Jun: 'jun', Jul: 'jul', Aug: 'ago', Sep: 'set', Oct: 'out', Nov: 'nov', Dec: 'dez' }
+
 const SERVER: ServerText[] = [
   [exact('Not found'), 'Não encontrado.'],
+  [/^On (\d+) (\w+) the bike had (.+) — the service can't be at (.+)$/, (d, m, had, at) => `No dia ${d} ${PT_MONTHS[m] ?? m} a mota tinha ${had.replace('.', ',')} — o serviço não pode ser aos ${at.replace('.', ',')}`],
   [exact('Only the latest reading can be undone.'), 'Só a última leitura pode ser anulada.'],
   [exact("The bike's first reading can't be undone."), 'A primeira leitura da mota não pode ser anulada.'],
   [exact('This bike has no reading to correct yet.'), 'Esta mota ainda não tem leitura para corrigir.'],
@@ -510,6 +513,8 @@ export const pt: Messages = {
     costCategory: 'Escolha uma categoria para o custo.',
     howMuch: (name) => `Indique quanto ${name} usou.`,
     onlyOnShelf: (qty, name) => `Só há ${qty} ${name} na prateleira. Use "Usar mesmo assim" para ficar abaixo de zero.`,
+    aboveReading: 'Se essa leitura estava errada (corrigida depois), pode guardar mesmo assim.',
+    saveAnyway: 'Guardar mesmo assim',
     failed: 'Não foi possível guardar. Tente de novo.',
     doneBy: 'Feito por',
     garage: 'Oficina',
@@ -1216,6 +1221,7 @@ export const pt: Messages = {
     resets: 'Repõe um item?',
     addLine: '+ Juntar linha',
     mismatch: (amount, short) => `As linhas estão ${amount} ${short ? 'abaixo' : 'acima'} do total da fatura. Guardar mesmo assim?`,
+    aboveReading: 'Se essa leitura estava errada (corrigida depois), pode guardar mesmo assim.',
     saveAnyway: 'Guardar mesmo assim',
     cancelChange: 'Cancelar — manter como está guardada',
     discardInvoice: 'Descartar fatura',
