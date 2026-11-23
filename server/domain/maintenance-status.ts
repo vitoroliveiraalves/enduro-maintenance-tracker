@@ -28,7 +28,7 @@ export const OVERDUE_RATIO = 1
 const DAYS_PER_MONTH = 30.4375
 const MS_PER_DAY = 86_400_000
 
-const byTime = (a: Reading, b: Reading) => a.at.getTime() - b.at.getTime() || (a.hoursTenths ?? -1) - (b.hoursTenths ?? -1)
+const byTime = (a: Reading, b: Reading) => a.at.getTime() - b.at.getTime() || (a.hoursTenths ?? -1) - (b.hoursTenths ?? -1) || (a.km ?? -1) - (b.km ?? -1)
 
 /** Latest reading at or before `at`, by the given unit, as a baseline fallback. */
 function baselineFromReadings(sorted: Reading[], at: Date, pick: (r: Reading) => number | null): number | null {

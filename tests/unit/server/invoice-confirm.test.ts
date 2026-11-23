@@ -238,3 +238,39 @@ describe('meters on the service date (Review Focus 2)', () => {
     ).rejects.toMatchObject({ statusCode: 400 })
   })
 })
+
+describe('invoice above latest reading', () => {
+  it('returns 400 above-latest-reading when linked to items, then updateReading: true saves invoice and updates latest reading atomically', async () => {
+    const doc = await makeDoc({ totalCents: 21540 })
+    await expect(confirmInvoice(doc, bike, body({ at: day(0), hoursTenths: 1480, km: 3920 }))).rejects.toMatchObject({
+      statusCode: 400,
+      data: {
+        warn: 'above-latest-reading',
+        current: { hoursTenths: 1420, km: 3800 },
+        next: { hoursTenths: 1480, km: 3920 },
+      },
+    })
+    expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(1)
+
+    const readingClientId = crypto.randomUUID()
+    const ok = await confirmInvoice(doc, bike, body({ at: day(0), hoursTenths: 1480, km: 3920, updateReading: true, readingClientId }))
+    expect(ok.status).toBe(200)
+    const rds = await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))
+    expect(rds).toHaveLength(2)
+    expect(rds.find((r) => r.clientId === readingClientId)).toMatchObject({ hoursTenths: 1480, km: 3920 })
+  })
+
+  it('composes totals-mismatch and replace: true cleanly, and skips reading update when invoice has no item links', async () => {
+    const docMismatch = await makeDoc({ totalCents: 10000 })
+    const m = await confirmInvoice(docMismatch, bike, body({ at: day(0), hoursTenths: 1500, km: 3950, updateReading: true }))
+    expect(m.status).toBe(409)
+    expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(1)
+    expect((await confirmInvoice(docMismatch, bike, body({ at: day(0), hoursTenths: 1500, km: 3950, updateReading: true, forceTotals: true }))).status).toBe(200)
+    expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(2)
+
+    // No item links -> no service -> never errors or inserts reading even if meters look high
+    const noSvcDoc = await makeDoc()
+    expect((await confirmInvoice(noSvcDoc, bike, body({ at: day(0), hoursTenths: 9999, lines: mixedLines().slice(0, 2) }))).status).toBe(200)
+    expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(2)
+  })
+})

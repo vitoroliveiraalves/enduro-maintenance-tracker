@@ -128,6 +128,7 @@ describe('server text and seeded names', () => {
     expect(serverText('Too many voice notes — try again in 7 min.')).toBe('Demasiadas notas de voz — tente de novo daqui a 7 min.')
     expect(serverText('Gearbox oil on KTM 300 — overdue')).toBe('Gearbox oil na KTM 300 — em atraso')
     expect(serverText('keep 2, have 1')).toBe('manter 2, tem 1')
+    expect(serverText("Service: 150.0 h is more than the bike's current 142.5 h")).toBe('Manutenção: 150,0 h é superior ao atual (142,5 h)')
     expect(serverText('Something new from the server')).toBe('Something new from the server')
   })
 

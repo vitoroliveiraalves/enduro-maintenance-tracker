@@ -3,7 +3,7 @@ import { db } from '../db/client'
 import { meterReadings } from '../db/schema'
 import type { Bike } from '../db/schema'
 import { validateBeforeLater, validateReading } from '../domain/reading-validation'
-import { bikeDetail, hoursAsc, hoursDesc, latestReading } from './bikes'
+import { bikeDetail, hoursAsc, hoursDesc, kmDesc, latestReading } from './bikes'
 import { countsHours, countsKm } from '../../shared/utils/meters'
 import type { BikeMeters } from '../../shared/utils/meters'
 import { createError } from 'h3'
@@ -58,7 +58,7 @@ export async function logReading(bike: Bike, raw: unknown): Promise<LogResult> {
     .select()
     .from(meterReadings)
     .where(and(scope, lte(meterReadings.at, input.at)))
-    .orderBy(desc(meterReadings.at), hoursDesc)
+    .orderBy(desc(meterReadings.at), hoursDesc, kmDesc, desc(meterReadings.createdAt))
     .limit(1)
   const [later = null] = await db
     .select()
@@ -86,7 +86,7 @@ export async function listReadings(bike: Bike) {
     .select()
     .from(meterReadings)
     .where(and(eq(meterReadings.bikeId, bike.id), eq(meterReadings.userId, bike.userId)))
-    .orderBy(desc(meterReadings.at), hoursDesc)
+    .orderBy(desc(meterReadings.at), hoursDesc, kmDesc, desc(meterReadings.createdAt))
 }
 
 /**

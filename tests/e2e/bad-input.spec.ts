@@ -170,6 +170,16 @@ test('bad input is a 400/404, never a 500', async ({ request }) => {
     ['post', '/api/services', svc({ topUp: true, topUpMl: -50 }), 400],
     ['post', '/api/services', svc({ topUp: true, topUpMl: 999_999 }), 400],
     ['post', '/api/services', svc({ topUp: true, topUpMl: 'nope' }), 400],
+    ['post', '/api/services', svc({ updateReading: 'yes' }), 400],
+    ['post', '/api/services', svc({ updateReading: 1 }), 400],
+    ['post', '/api/services', svc({ updateReading: {} }), 400],
+    ['post', '/api/services', svc({ updateReading: true, readingClientId: 'nope' }), 400],
+    ['post', '/api/services', svc({ updateReading: true, readingClientId: 123 }), 400],
+    ['post', `/api/documents/${docId}/confirm`, confirm({ updateReading: 'yes' }), 400],
+    ['post', `/api/documents/${docId}/confirm`, confirm({ updateReading: 1 }), 400],
+    ['post', `/api/documents/${docId}/confirm`, confirm({ updateReading: {} }), 400],
+    ['post', `/api/documents/${docId}/confirm`, confirm({ updateReading: true, readingClientId: 'nope' }), 400],
+    ['post', `/api/documents/${docId}/confirm`, confirm({ updateReading: true, readingClientId: 123 }), 400],
   )
 
   // Shelf: bad ids in the path -> 404, bad name/unit/qty/min/notes/itemIds -> 400.

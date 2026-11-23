@@ -149,6 +149,37 @@ describe('MCP Server Tools', () => {
     expect(res.content[0]!.text).toContain("Service 'Transmission Oil' logged successfully")
   })
 
+  it('log_service_completed prompts to confirm reading update when above latest reading, then updates both on retry', async () => {
+    const server = createMcpServer(userA)
+    const tools = (server as unknown as { _registeredTools: Record<string, { handler: (args: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> }> })._registeredTools
+
+    await tools.log_ride.handler({ bike: 'Beta', hours: 10.0, km: 300 })
+
+    const rejected = await tools.log_service_completed.handler({
+      bike: 'Beta',
+      item: 'Transmission Oil',
+      hours: 15.0,
+      km: 420,
+    })
+    expect(rejected.isError).toBe(true)
+    expect(rejected.content[0]!.text).toContain('Ask the user')
+    expect(rejected.content[0]!.text).toContain('updateReading: true')
+
+    const ok = await tools.log_service_completed.handler({
+      bike: 'Beta',
+      item: 'Transmission Oil',
+      hours: 15.0,
+      km: 420,
+      updateReading: true,
+    })
+    expect(ok.isError).toBeFalsy()
+    expect(ok.content[0]!.text).toContain('Latest reading updated as well.')
+
+    const readings = await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bikeA))
+    expect(readings).toHaveLength(2)
+    expect(readings.some((r) => r.hoursTenths === 150 && r.km === 420)).toBe(true)
+  })
+
   it('adjust_part_stock modifies shelf stock using part name', async () => {
     const server = createMcpServer(userA)
     const tools = (server as unknown as { _registeredTools: Record<string, { handler: (args: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> }> })._registeredTools

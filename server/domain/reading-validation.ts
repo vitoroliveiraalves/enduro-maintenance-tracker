@@ -1,3 +1,4 @@
+import { BIG_JUMP_HOURS_TENTHS, BIG_JUMP_KM } from '../../shared/utils/service-reading'
 import type { Reading } from './maintenance-status'
 
 type Meters = { hoursTenths: number | null; km: number | null }
@@ -5,8 +6,7 @@ type Meters = { hoursTenths: number | null; km: number | null }
 /** Both sides present, else nothing to compare. */
 const both = (a: number | null, b: number | null): [number, number] | null => (a !== null && b !== null ? [a, b] : null)
 
-export const BIG_JUMP_HOURS_TENTHS = 500
-export const BIG_JUMP_KM = 1500
+export { BIG_JUMP_HOURS_TENTHS, BIG_JUMP_KM }
 
 export type ReadingCheck =
   | { ok: true; warn?: 'big-jump' }

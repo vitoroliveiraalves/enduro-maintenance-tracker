@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { categoryLabel, itemLabel, serverText } from '~/lib/server-text'
 import { parseCents, parseDecimal, todayLocal } from '~/lib/parse-number'
+import { formatExceededMeters } from '~/lib/service-reading'
 import { errorMessage } from '~/offline/outbox'
 import { mergeUseLines, overdrawn } from '~/lib/parts-used'
 import type { ShelfPart } from '~/lib/shelf'
+import { evaluateServiceAgainstReading, type ServiceReadingCheck } from '../../shared/utils/service-reading'
 import type { ItemRowJson } from '../../server/domain/item-row'
 const { t } = useI18n()
 
@@ -20,7 +22,7 @@ const props = defineProps<{
 const hasHours = computed(() => countsHours(props.meters ?? 'hours_km'))
 const hasKm = computed(() => countsKm(props.meters ?? 'hours_km'))
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ saved: [detail: Detail, meta?: { topUp: boolean }] }>()
+const emit = defineEmits<{ saved: [detail: Detail, meta?: { topUp: boolean; readingUpdated: boolean }] }>()
 
 const { get, mutate } = useApi()
 const { qty: fmtQty } = useFormatters()
@@ -40,6 +42,11 @@ const categories = ref<Category[]>([])
 const error = ref('')
 /** The meters are above the reading on the service's day: the rider may still save. */
 const readingWarn = ref('')
+/** The meters are above the vehicle's latest reading: prompt the rider to update it too. */
+const latestPrompt = ref<ServiceReadingCheck | null>(null)
+const updateReadingAccepted = ref(false)
+const hoursInput = ref<HTMLInputElement | null>(null)
+const kmInput = ref<HTMLInputElement | null>(null)
 const busy = ref(false)
 // Parts used: the shelf (without parts still queued offline: the server does not know their ids yet),
 // the rider's choice per part, and the parts added by hand with "Add from shelf".
@@ -53,6 +60,32 @@ const shelfLoading = ref(false)
 let session = 0
 // One id per "mark done" intent: a double tap or a retry can never create two services.
 let clientId = crypto.randomUUID()
+let readingClientId = crypto.randomUUID()
+
+const aboveLatest = computed(() => {
+  const h = hasHours.value && hoursText.value.trim() ? parseDecimal(hoursText.value) : null
+  const k = hasKm.value && kmText.value.trim() ? parseDecimal(kmText.value) : null
+  return evaluateServiceAgainstReading(
+    props.meters ?? 'hours_km',
+    {
+      hoursTenths: h !== null && h >= 0 ? Math.round(h * 10) : null,
+      km: k !== null && k >= 0 ? Math.round(k) : null,
+    },
+    props.current,
+  )
+})
+const aboveLatestDisplay = computed(() => (aboveLatest.value.above ? formatExceededMeters(aboveLatest.value) : null))
+const latestDisplay = computed(() => (latestPrompt.value ? formatExceededMeters(latestPrompt.value) : null))
+
+function fixLatestReading() {
+  const check = latestPrompt.value
+  latestPrompt.value = null
+  updateReadingAccepted.value = false
+  nextTick(() => {
+    if (check?.hoursAbove && hoursInput.value) hoursInput.value.focus()
+    else if (check?.kmAbove && kmInput.value) kmInput.value.focus()
+  })
+}
 
 const itemName = computed(() => itemLabel(props.items.find((i) => i.id === props.itemId)?.name ?? '') || t.value.markDone.item)
 const others = computed(() => props.items.filter((i) => i.id !== props.itemId))
@@ -107,6 +140,8 @@ watch(
     topUpMlText.value = ''
     error.value = ''
     readingWarn.value = ''
+    latestPrompt.value = null
+    updateReadingAccepted.value = false
     use.value = {}
     addedIds.value = []
     addQuery.value = ''
@@ -159,13 +194,14 @@ watch(isTopUp, (topUp) => {
 
 watch(topUpMlText, syncTopUpShelfQty)
 
-async function save(confirmAboveReading = false) {
+async function save(opts: { confirmAboveReading?: boolean; updateReading?: boolean } = {}) {
   if (busy.value || !props.itemId) return
   error.value = ''
   readingWarn.value = ''
-  const h = hoursText.value.trim() ? parseDecimal(hoursText.value) : null
-  const k = kmText.value.trim() ? parseDecimal(kmText.value) : null
-  if ((hoursText.value.trim() && (h === null || h < 0)) || (kmText.value.trim() && (k === null || k < 0))) {
+  latestPrompt.value = null
+  const h = hasHours.value && hoursText.value.trim() ? parseDecimal(hoursText.value) : null
+  const k = hasKm.value && kmText.value.trim() ? parseDecimal(kmText.value) : null
+  if ((hasHours.value && hoursText.value.trim() && (h === null || h < 0)) || (hasKm.value && kmText.value.trim() && (k === null || k < 0))) {
     return void (error.value = t.value.logRide.asNumbers(hasHours.value && hasKm.value ? 'meters' : hasHours.value ? 'hours' : 'km'))
   }
   const cents = costText.value.trim() ? parseCents(costText.value) : null
@@ -190,14 +226,23 @@ async function save(confirmAboveReading = false) {
     const p = shownParts.value.find((x) => x.id === id)!
     if (!use.value[id]?.anyway) return void (error.value = t.value.markDone.onlyOnShelf(fmtQty(Math.max(p.qtyHundredths, 0), p.unit), p.name))
   }
+  const hoursTenths = h !== null ? Math.round(h * 10) : null
+  const kmVal = k !== null ? Math.round(k) : null
+  const evalLatest = evaluateServiceAgainstReading(props.meters ?? 'hours_km', { hoursTenths, km: kmVal }, props.current)
+  const doUpdateReading = Boolean(opts.updateReading ?? updateReadingAccepted.value)
+  if (evalLatest.above && !doUpdateReading) {
+    latestPrompt.value = evalLatest
+    return
+  }
+  if (doUpdateReading) updateReadingAccepted.value = true
   busy.value = true
   try {
     const detail = await mutate<Detail>('/api/services', {
       clientId,
       bikeId: props.bikeId,
       at: at.value,
-      ...(h !== null ? { hoursTenths: Math.round(h * 10) } : {}),
-      ...(k !== null ? { km: Math.round(k) } : {}),
+      ...(hoursTenths !== null ? { hoursTenths } : {}),
+      ...(kmVal !== null ? { km: kmVal } : {}),
       by: by.value,
       ...(by.value === 'garage' && garageName.value.trim() ? { garageName: garageName.value.trim() } : {}),
       itemIds: isTopUp.value ? [props.itemId] : [props.itemId, ...picked.value],
@@ -205,16 +250,34 @@ async function save(confirmAboveReading = false) {
       ...(notesText.value.trim() ? { notes: notesText.value.trim() } : {}),
       ...(partsUsed.length ? { partsUsed } : {}),
       ...(cents !== null ? { expenses: [{ amountCents: cents, categoryId: categoryId.value, description: itemName.value }] } : {}),
-      ...(confirmAboveReading ? { confirmAboveReading: true } : {}),
+      ...(opts.confirmAboveReading ? { confirmAboveReading: true } : {}),
+      ...(doUpdateReading ? { updateReading: true, readingClientId } : {}),
     }, { queue: true })
     const savedTopUp = isTopUp.value
+    const readingUpdated = doUpdateReading && evalLatest.above
     clientId = crypto.randomUUID()
+    readingClientId = crypto.randomUUID()
+    updateReadingAccepted.value = false
     open.value = false
-    emit('saved', detail, { topUp: savedTopUp })
+    emit('saved', detail, { topUp: savedTopUp, readingUpdated })
   } catch (e) {
-    const data = (e as { data?: { statusMessage?: string; data?: { warn?: string } } }).data
-    if (data?.data?.warn === 'above-reading' && data.statusMessage) readingWarn.value = serverText(data.statusMessage)
-    else error.value = errorMessage(e, t.value.markDone.failed)
+    const data = (e as { data?: { statusMessage?: string; data?: { warn?: string } & Partial<ServiceReadingCheck> } }).data
+    if (data?.data?.warn === 'above-latest-reading' && data.data.current && data.data.next) {
+      latestPrompt.value = {
+        above: true,
+        hoursAbove: !!data.data.hoursAbove,
+        kmAbove: !!data.data.kmAbove,
+        current: data.data.current,
+        next: data.data.next,
+        bigJump: !!data.data.bigJump,
+        deltaHoursTenths: data.data.deltaHoursTenths ?? 0,
+        deltaKm: data.data.deltaKm ?? 0,
+      }
+    } else if (data?.data?.warn === 'above-reading' && data.statusMessage) {
+      readingWarn.value = serverText(data.statusMessage)
+    } else {
+      error.value = errorMessage(e, t.value.markDone.failed)
+    }
   } finally {
     busy.value = false
   }
@@ -225,7 +288,7 @@ const field = 'mt-1 block w-full rounded-xl bg-bg px-3 py-3 text-base normal-cas
 
 <template>
   <Sheet v-model:open="open" :title="t.markDone.title(itemName)" testid="mark-done-sheet">
-    <form @submit.prevent="save()" @input="error = ''; readingWarn = ''" @change="error = ''; readingWarn = ''">
+    <form @submit.prevent="save()" @input="error = ''; readingWarn = ''; latestPrompt = null; updateReadingAccepted = false" @change="error = ''; readingWarn = ''; latestPrompt = null; updateReadingAccepted = false">
       <div class="mb-3 flex gap-1.5" role="radiogroup" :aria-label="t.markDone.modeLabel">
         <button
           type="button"
@@ -283,13 +346,16 @@ const field = 'mt-1 block w-full rounded-xl bg-bg px-3 py-3 text-base normal-cas
       <div class="mt-3 flex gap-2.5">
         <label v-if="hasHours" class="flex-1 text-[11px] uppercase tracking-wider text-muted">
           {{ t.common.hours }}
-          <input v-model="hoursText" inputmode="decimal" autocomplete="off" data-testid="md-hours" :class="field">
+          <input ref="hoursInput" v-model="hoursText" inputmode="decimal" autocomplete="off" data-testid="md-hours" :class="field">
         </label>
         <label v-if="hasKm" class="flex-1 text-[11px] uppercase tracking-wider text-muted">
           {{ t.common.km }}
-          <input v-model="kmText" inputmode="decimal" autocomplete="off" data-testid="md-km" :class="field">
+          <input ref="kmInput" v-model="kmText" inputmode="decimal" autocomplete="off" data-testid="md-km" :class="field">
         </label>
       </div>
+      <p v-if="aboveLatestDisplay && !latestPrompt" class="mt-1.5 text-xs text-warn-text" data-testid="md-above-latest-hint">
+        {{ t.markDone.aboveLatestHint(aboveLatestDisplay.current) }}
+      </p>
       <div class="mt-3 flex gap-1.5" role="radiogroup" :aria-label="t.markDone.doneBy">
         <button
           v-for="o in [{ k: 'diy', l: t.common.diy }, { k: 'garage', l: t.markDone.garage }] as const"
@@ -390,9 +456,38 @@ const field = 'mt-1 block w-full rounded-xl bg-bg px-3 py-3 text-base normal-cas
       <div v-if="readingWarn" role="alert" class="mt-3 border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="md-above-reading">
         <p class="text-warn-text">{{ readingWarn }}</p>
         <p class="mt-1 text-muted">{{ t.markDone.aboveReading }}</p>
-        <button type="button" class="mt-2 bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="md-force-reading" @click="save(true)">{{ t.markDone.saveAnyway }}</button>
+        <button type="button" class="mt-2 bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="md-force-reading" @click="save({ confirmAboveReading: true })">{{ t.markDone.saveAnyway }}</button>
       </div>
-      <button type="submit" :disabled="busy || shelfLoading" class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60" data-testid="md-save">{{ t.common.save }}</button>
+      <div v-if="latestPrompt && latestDisplay" role="alert" class="mt-3 border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="md-update-reading-prompt">
+        <p class="font-semibold text-warn-text">{{ t.markDone.aboveLatestTitle(latestDisplay.entered, latestDisplay.current) }}</p>
+        <p class="mt-1 text-text/90">
+          {{ isTopUp ? t.markDone.aboveLatestTopUpAsk(latestDisplay.next) : t.markDone.aboveLatestServiceAsk(latestDisplay.next) }}
+        </p>
+        <p v-if="latestPrompt.bigJump && latestDisplay.jumpParts.length" class="mt-1.5 font-semibold text-warn-text" data-testid="md-big-jump-warn">
+          {{ t.markDone.aboveLatestBigJump(latestDisplay.jumpParts) }}
+        </p>
+        <div class="mt-3 flex gap-2">
+          <button
+            type="button"
+            class="min-h-11 flex-1 bg-accent px-3 py-2 font-bold text-on-accent active:scale-95 disabled:opacity-60"
+            :disabled="busy"
+            data-testid="md-update-reading-confirm"
+            @click="save({ updateReading: true })"
+          >
+            {{ t.markDone.updateAndSave }}
+          </button>
+          <button
+            type="button"
+            class="min-h-11 border border-text/15 bg-bg px-4 py-2 font-semibold text-text active:scale-95"
+            :disabled="busy"
+            data-testid="md-update-reading-fix"
+            @click="fixLatestReading"
+          >
+            {{ t.markDone.fixIt }}
+          </button>
+        </div>
+      </div>
+      <button v-if="!latestPrompt" type="submit" :disabled="busy || shelfLoading" class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60" data-testid="md-save">{{ t.common.save }}</button>
     </form>
   </Sheet>
 </template>

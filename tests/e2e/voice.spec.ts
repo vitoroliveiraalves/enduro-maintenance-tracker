@@ -201,3 +201,32 @@ test('voice top-up proposes top-up card and saves without resetting interval', a
   await expect(page.getByTestId('voice-listening')).toBeHidden()
   await expect(page.getByTestId('voice-answer-text')).toContainText('Drain plug torque: 30 Nm')
 })
+
+test('voice service card above latest reading prompts user and updates reading when confirmed', async ({ page }) => {
+  await fakeMic(page)
+  await signUpFresh(page)
+  const bike = (await (await page.request.post('/api/bikes', {
+    data: { ...bikeBody('Voice Update KTM', [{ name: 'Engine oil', everyHoursTenths: 200 }]), hoursTenths: 1425, km: 3800 },
+  })).json()) as { id: string }
+
+  await page.goto(`/bikes/${bike.id}`)
+  await page.getByTestId('mic').click()
+  await page.waitForTimeout(350)
+  await page.getByTestId('mic').click()
+  await page.getByTestId('voice-transcript').fill('changed the oil')
+  await page.getByTestId('voice-resend').click()
+  await expect(page.getByTestId('voice-listening')).toBeHidden()
+
+  const card = page.getByTestId('voice-card')
+  await card.getByTestId('card-hours').fill('149,5')
+  await expect(card.getByTestId('card-above-latest')).toContainText('149.5 h is above the latest reading (142.5 h)')
+
+  // Tapping Save without opting in flags the card and offers Update reading & save
+  await page.getByTestId('voice-save').click()
+  await expect(card.getByTestId('card-error')).toContainText('Confirm updating the latest reading')
+  await card.getByTestId('card-confirm-update-reading').click()
+  await expect(card.getByTestId('card-status')).toHaveText('Saved')
+  await page.getByTestId('sheet-close').click()
+
+  await expect(page.getByTestId('hours-value')).toHaveText('149.5 h')
+})

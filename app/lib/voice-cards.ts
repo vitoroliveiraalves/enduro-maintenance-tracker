@@ -1,5 +1,6 @@
 import { msgs } from './i18n'
 import { countsHours, countsKm, type BikeMeters } from '../../shared/utils/meters'
+import { evaluateServiceAgainstReading, type ServiceReadingCheck } from '../../shared/utils/service-reading'
 import { parseDecimal } from './parse-number'
 
 /** What the cards need to show names and fill pickers. */
@@ -18,6 +19,11 @@ export type Draft = {
   kind: string
   clientId: string
   startClientId: string
+  readingClientId: string
+  updateReading: boolean
+  confirmAboveReading: boolean
+  aboveLatestPrompt: boolean
+  aboveReadingWarn: string
   status: 'idle' | 'saving' | 'saved' | 'failed'
   error: string
   bikeId: string
@@ -95,6 +101,11 @@ export function draftFrom(p: P, ctx: CardCtx): Draft {
     kind: p.kind,
     clientId: crypto.randomUUID(),
     startClientId: crypto.randomUUID(),
+    readingClientId: crypto.randomUUID(),
+    updateReading: false,
+    confirmAboveReading: false,
+    aboveLatestPrompt: false,
+    aboveReadingWarn: '',
     status: 'idle',
     error: '',
     bikeId,
@@ -159,6 +170,44 @@ export function fillMeters(d: Draft, ctx: CardCtx) {
 export const metersOf = (d: Draft, ctx: CardCtx): BikeMeters =>
   d.kind === 'add_vehicle' ? d.meters : (ctx.bikes.find((b) => b.id === d.bikeId)?.meters ?? 'hours_km')
 
+/**
+ * Latest reading a `service` card will see when saved, accounting for any unsaved `reading` or
+ * `correct_total` card in the same VoiceSheet batch for that bike (saved before services).
+ */
+export function effectiveLatestForService(
+  d: Draft,
+  allCards: Draft[],
+  ctx: CardCtx,
+): { hoursTenths: number | null; km: number | null } | null {
+  const bike = ctx.bikes.find((b) => b.id === d.bikeId)
+  if (!bike) return null
+  let current = bike.latestReading ? { hoursTenths: bike.latestReading.hoursTenths, km: bike.latestReading.km } : null
+  for (const c of allCards) {
+    if (c === d || c.bikeId !== d.bikeId || c.status === 'saved' || c.status === 'failed') continue
+    if (c.kind !== 'reading' && c.kind !== 'correct_total') continue
+    const h = countsHours(bike.meters) ? num(c.hours, 10) : null
+    const k = countsKm(bike.meters) ? num(c.km, 1) : null
+    if (h === undefined || k === undefined || (h === null && k === null)) continue
+    current = {
+      hoursTenths: h ?? current?.hoursTenths ?? null,
+      km: k ?? current?.km ?? null,
+    }
+  }
+  return current
+}
+
+export function serviceReadingCheck(d: Draft, allCards: Draft[], ctx: CardCtx): ServiceReadingCheck {
+  const bike = ctx.bikes.find((b) => b.id === d.bikeId)
+  const m = metersOf(d, ctx)
+  const h = countsHours(m) ? num(d.hours, 10) : null
+  const k = countsKm(m) ? num(d.km, 1) : null
+  return evaluateServiceAgainstReading(
+    m,
+    { hoursTenths: h === undefined ? null : h, km: k === undefined ? null : k },
+    bike ? effectiveLatestForService(d, allCards, ctx) : null,
+  )
+}
+
 type Req = { url: string; body: Record<string, unknown>; method?: 'PATCH' | 'DELETE' } | { error: string }
 
 function num(text: string, scale: number, min = 0): number | null | undefined {
@@ -215,6 +264,8 @@ export function requestFor(d: Draft, ctx: CardCtx): Req {
           ...(d.by === 'garage' && d.garageName.trim() ? { garageName: d.garageName.trim() } : {}),
           ...(d.notes.trim() ? { notes: d.notes.trim() } : {}),
           ...(d.topUp ? { topUp: true, ...(topUpMl ? { topUpMl } : {}) } : {}),
+          ...(d.updateReading ? { updateReading: true, readingClientId: d.readingClientId } : {}),
+          ...(d.confirmAboveReading ? { confirmAboveReading: true } : {}),
           ...(parts.length ? { partsUsed: parts } : {}),
         },
       }

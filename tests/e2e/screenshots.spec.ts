@@ -542,3 +542,17 @@ test('manuals pdf search and fluid top-up', async ({ page }) => {
   await page.getByTestId('service-topup-badge').first().waitFor()
   await page.screenshot({ path: 'tests/e2e/__screenshots__/top-up-item.png' })
 })
+
+test('mark done above latest reading prompt', async ({ page }) => {
+  await signUpFresh(page)
+  const id = await seedMockupBike(page.request, "KTM 300 EXC '23")
+  await page.goto(`/bikes/${id}`)
+  await page.getByTestId('item-row').filter({ hasText: 'Engine/gear oil' }).click()
+  await page.getByTestId('mark-done').click()
+  await page.getByTestId('md-hours').fill('146,5')
+  await page.getByTestId('md-km').fill('3920')
+  await page.getByTestId('md-save').click()
+  await page.getByTestId('md-update-reading-prompt').waitFor()
+  await page.getByTestId('md-update-reading-prompt').scrollIntoViewIfNeeded()
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/mark-done-above-latest.png' })
+})

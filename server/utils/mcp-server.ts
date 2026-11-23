@@ -5,7 +5,8 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { db } from '../db/client'
 import { bikes, itemNotes, maintenanceItems, parts, shoppingEntries } from '../db/schema'
 import type { Bike, MaintenanceItem, Part } from '../db/schema'
-import { bikeSpecs, createBike, createItem, itemRows, listBikes } from './bikes'
+import { bikeSpecs, createBike, createItem, itemRows, latestReading, listBikes } from './bikes'
+import { ABOVE_LATEST_READING } from '../../shared/utils/service-reading'
 import { listCategories } from './categories'
 import { costsOverview, todayStr } from '../domain/costs-query'
 import { createExpense } from './expenses'
@@ -400,8 +401,10 @@ export function createMcpServer(userId: string): McpServer {
       notes: z.string().optional().describe('Optional notes about the service'),
       topUp: z.boolean().optional().describe('Set true to log a fluid top-up without resetting the maintenance interval'),
       topUpMl: z.number().int().min(1).max(50000).optional().describe('Fluid volume added in ml (e.g. 500 for 0.5 L) when topUp is true'),
+      updateReading: z.boolean().optional().describe("Set true ONLY after asking the user to confirm updating the vehicle's latest reading when the service reading is above the current reading"),
+      confirmAboveReading: z.boolean().optional().describe('Set true to confirm a backdated service above the reading on that day'),
     },
-    async ({ bike: bikeQuery, bikeId, item: itemQuery, itemId, date, hours, km, by, notes, topUp, topUpMl }) => {
+    async ({ bike: bikeQuery, bikeId, item: itemQuery, itemId, date, hours, km, by, notes, topUp, topUpMl, updateReading, confirmAboveReading }) => {
       const bikeRes = await resolveBike(userId, bikeQuery ?? bikeId, { required: true })
       if (bikeRes.error || !bikeRes.bike) {
         return { isError: true, content: [{ type: 'text', text: bikeRes.error ?? 'Bike not found.' }] }
@@ -422,23 +425,49 @@ export function createMcpServer(userId: string): McpServer {
         by: by ?? 'diy',
         notes,
         ...(topUp ? { topUp: true, ...(topUpMl !== undefined ? { topUpMl } : {}) } : {}),
+        ...(updateReading ? { updateReading: true, readingClientId: randomUUID() } : {}),
+        ...(confirmAboveReading ? { confirmAboveReading: true } : {}),
         itemIds: [item.id],
       }
 
       try {
-        await createService(bike, payload)
+        const beforeLatest = updateReading ? await latestReading(bike.id, userId) : null
+        const detail = await createService(bike, payload)
+        const readingUpdated = Boolean(updateReading && detail.latestReading && detail.latestReading.id !== beforeLatest?.id)
+        const baseMsg = topUp
+          ? `Top-up for '${item.name}'${topUpMl ? ` (${topUpMl} ml)` : ''} logged successfully for ${bike.name}. Interval unchanged.`
+          : `Service '${item.name}' logged successfully for ${bike.name}. Interval reset.`
         return {
           content: [
             {
               type: 'text',
-              text: topUp
-                ? `Top-up for '${item.name}'${topUpMl ? ` (${topUpMl} ml)` : ''} logged successfully for ${bike.name}. Interval unchanged.`
-                : `Service '${item.name}' logged successfully for ${bike.name}. Interval reset.`,
+              text: readingUpdated ? `${baseMsg} Latest reading updated as well.` : baseMsg,
             },
           ],
         }
       } catch (err: unknown) {
-        const msg = (err as { statusMessage?: string; message?: string })?.statusMessage || (err as Error)?.message || 'Unknown error'
+        const errObj = err as {
+          statusMessage?: string
+          message?: string
+          data?: { warn?: string; next?: { hoursTenths: number | null; km: number | null }; bigJump?: boolean }
+        }
+        const msg = errObj?.statusMessage || errObj?.message || 'Unknown error'
+        if (errObj?.data?.warn === ABOVE_LATEST_READING && errObj.data.next) {
+          const nextParts = [
+            errObj.data.next.hoursTenths !== null ? `${(errObj.data.next.hoursTenths / 10).toFixed(1)} h` : null,
+            errObj.data.next.km !== null ? `${errObj.data.next.km} km` : null,
+          ].filter(Boolean)
+          const jumpNote = errObj.data.bigJump ? ' Note: this is an unusually large jump since the last reading.' : ''
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `${msg}.${jumpNote} Ask the user whether to also update the latest reading to ${nextParts.join(' · ')} and log this service; if confirmed, call log_service_completed again with updateReading: true.`,
+              },
+            ],
+          }
+        }
         return {
           isError: true,
           content: [{ type: 'text', text: `Failed logging service: ${msg}` }],

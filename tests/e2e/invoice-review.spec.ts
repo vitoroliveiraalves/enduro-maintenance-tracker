@@ -252,3 +252,31 @@ test("user B gets 404 on user A's document and its files", async ({ page, browse
   expect((await pageB.request.delete(`/api/documents/${docId}/discard`)).status()).toBe(404)
   await other.close()
 })
+
+test('invoice above latest reading → prompts to update latest reading, then confirms both', async ({ page }) => {
+  const { bikeId } = await freshRiderWithBike(page)
+  await upload(page, FAIL_PDF)
+  await expect(page.getByTestId('manual-notice')).toBeVisible({ timeout: 15_000 })
+
+  await page.getByTestId('add-line').click()
+  const line = page.getByTestId('inv-line')
+  await line.getByTestId('line-desc').fill('Revisão caixa')
+  await line.getByTestId('line-amount').fill('45,5')
+  await line.getByTestId('item-option').filter({ hasText: 'Gearbox oil' }).click()
+
+  // Set invoice meters above the bike's current 142.5 h / 3812 km
+  await page.getByTestId('inv-hours').fill('148,0')
+  await page.getByTestId('inv-km').fill('3950')
+  await expect(page.getByTestId('inv-above-latest-hint')).toContainText('Above latest reading')
+
+  await page.getByTestId('confirm').click()
+  const prompt = page.getByTestId('above-latest-reading')
+  await expect(prompt).toContainText('148.0 h')
+  await expect(prompt).toContainText('Update the latest reading')
+  await expect(page).toHaveURL(/\/invoice\//)
+
+  await page.getByTestId('confirm-update-reading').click()
+  await page.waitForURL(`/bikes/${bikeId}`, { timeout: 15_000 })
+  await expect(page.getByTestId('hours-value')).toHaveText('148.0 h')
+  await expect(page.getByTestId('km-value')).toHaveText(/3\s950/)
+})

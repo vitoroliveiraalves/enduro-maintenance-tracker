@@ -76,7 +76,7 @@ export function labelFor(url: string, method: string, body: Record<string, unkno
     const k = n(body.km)
     return [t.ride, h !== null ? formatHours(h) : null, k !== null ? formatKm(k) : null].filter(Boolean).join(' · ')
   }
-  if (path === '/api/services') return `${t.service} · ${meta.itemNames?.join(', ') || t.items}`
+  if (path === '/api/services') return `${t.service} · ${meta.itemNames?.join(', ') || t.items}${body.updateReading === true ? t.withReading : ''}`
   if (path === '/api/expenses') {
     const c = n(body.amountCents)
     return [t.expense, meta.categoryName, c !== null ? formatMoney(c) : null].filter(Boolean).join(' · ')

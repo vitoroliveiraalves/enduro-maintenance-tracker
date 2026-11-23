@@ -24,7 +24,7 @@ async function primed(page: Page) {
   await page.getByTestId('tab-costs').click()
   await expect(page.getByTestId('costs-total')).toBeVisible()
   await page.getByTestId('tab-garage').click()
-  await page.locator(`a[href="/bikes/${bikeId}"]`).click()
+  await page.locator(`[data-testid="bike-card"][href="/bikes/${bikeId}"]`).click()
   await expect(page.getByTestId('hours-value')).toHaveText('142.5 h')
   return bikeId
 }
@@ -43,7 +43,7 @@ test('bike screen, history and costs open offline; a ride logged offline syncs e
   await expect(page.getByTestId('costs-total')).toBeVisible()
   await page.getByTestId('tab-garage').click()
   await expect(page.getByTestId('bike-card')).toHaveCount(1) // the garage opens offline too
-  await page.locator(`a[href="/bikes/${bikeId}"]`).click()
+  await page.locator(`[data-testid="bike-card"][href="/bikes/${bikeId}"]`).click()
   await expect(page).toHaveURL(new RegExp(`/bikes/${bikeId}$`))
   await expect(page.getByTestId('hours-value')).toHaveText('142.5 h')
 
@@ -202,6 +202,7 @@ test('offline: a ride lower than the last synced one is caught before it is queu
 
 test('online-only actions say so offline and queue nothing', async ({ page, context }) => {
   await primed(page)
+  await page.getByTestId('tab-garage').click()
   await page.getByTestId('settings-link').click()
   await expect(page.getByTestId('account-email')).toContainText('@example.com')
   await context.setOffline(true)
@@ -245,6 +246,7 @@ test('sign out wipes the offline cache and outbox from this device', async ({ pa
     )
   expect(await count()).toBeGreaterThan(0)
   expect(await page.evaluate(() => localStorage.getItem('enduro:session'))).toContain('@example.com')
+  await page.getByTestId('tab-garage').click()
   await page.getByTestId('settings-link').click()
   await page.getByTestId('sign-out').click()
   await expect(page).toHaveURL(/\/login$/)
@@ -308,4 +310,49 @@ test('a waiting change can be discarded from the pending sheet, after confirming
   await expect(page.getByTestId('pending-badge')).toHaveCount(0)
   await expect(page.getByTestId('hours-value')).toHaveText('142.5 h')
   await context.setOffline(false)
+})
+
+test('offline mark done above latest reading prompts, updates MeterCard via overlay, and syncs atomically (including multi-device catch-up)', async ({ page, context }) => {
+  const bikeId = await primed(page)
+  await page.getByTestId('item-row').filter({ hasText: 'Air filter clean' }).click()
+  await expect(page.getByTestId('service-entry').first()).toBeVisible()
+  await page.getByTestId('back-to-bike').click()
+
+  await context.setOffline(true)
+  await page.getByTestId('item-row').filter({ hasText: 'Air filter clean' }).click()
+  await page.getByTestId('mark-done').click()
+  await page.getByTestId('md-hours').fill('148,0')
+  await page.getByTestId('md-km').fill('3900')
+  await page.getByTestId('md-save').click()
+
+  const prompt = page.getByTestId('md-update-reading-prompt')
+  await expect(prompt).toContainText('148.0 h · 3\u202f900 km is above the latest reading (142.5 h · 3\u202f812 km)')
+  await page.getByTestId('md-update-reading-confirm').click()
+  await expect(page.getByTestId('mark-done-sheet')).toHaveCount(0)
+  await expect(page.getByTestId('toast')).toContainText('reading saved on this phone')
+  await expect(page.getByTestId('pending-badge')).toHaveText('1 change waiting')
+
+  await page.getByTestId('back-to-bike').click()
+  await expect(page.getByTestId('hours-value')).toHaveText('148.0 h')
+  await expect(page.getByTestId('km-value')).toHaveText(/3\s900/)
+
+  await context.setOffline(false)
+  await expect(page.getByTestId('pending-badge')).toBeHidden()
+  await expect(page.getByTestId('hours-value')).toHaveText('148.0 h')
+
+  // Multi-device race: offline queues 150.0 h while another device logs 155.0 h on the server
+  await context.setOffline(true)
+  const raceRes = await page.request.post('/api/readings', { data: { clientId: crypto.randomUUID(), bikeId, hoursTenths: 1550, km: 4100 } })
+  expect(raceRes.ok()).toBeTruthy()
+  await page.getByTestId('item-row').filter({ hasText: 'Air filter clean' }).click()
+  await page.getByTestId('mark-done').click()
+  await page.getByTestId('md-hours').fill('150,0')
+  await page.getByTestId('md-save').click()
+  await page.getByTestId('md-update-reading-confirm').click()
+  await expect(page.getByTestId('pending-badge')).toHaveText('1 change waiting')
+
+  await context.setOffline(false)
+  await expect(page.getByTestId('pending-badge')).toBeHidden({ timeout: 15_000 })
+  await page.getByTestId('back-to-bike').click()
+  await expect(page.getByTestId('hours-value')).toHaveText('155.0 h')
 })

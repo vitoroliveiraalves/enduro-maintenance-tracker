@@ -1,3 +1,5 @@
+import type { BikeMeters } from '../../shared/utils/meters'
+import { computeServiceReadingAt, evaluateServiceAgainstReading } from '../../shared/utils/service-reading'
 import type { OutboxRow } from './db'
 
 /**
@@ -18,15 +20,25 @@ const num = (v: unknown) => (typeof v === 'number' ? v : null)
 const day = (v: unknown, fallback: number) => (str(v) ?? new Date(fallback).toISOString()).slice(0, 10)
 
 const isPost = (r: OutboxRow, path: string) => r.method === 'POST' && pathOf(r.url) === path
-const readingsFor = (rows: OutboxRow[], bikeId: string) => rows.filter((r) => isPost(r, '/api/readings') && r.body.bikeId === bikeId)
+const readingUpdatesFor = (rows: OutboxRow[], bikeId: string) =>
+  rows.filter((r) => (isPost(r, '/api/readings') || (isPost(r, '/api/services') && r.body.updateReading === true)) && r.body.bikeId === bikeId)
 const servicesFor = (rows: OutboxRow[], bikeId?: string) => rows.filter((r) => isPost(r, '/api/services') && (!bikeId || r.body.bikeId === bikeId))
 
 /** The newest of the cached reading and the queued ones. */
-function latest(current: Reading | null, queued: OutboxRow[]): Reading | null {
+function latest(current: Reading | null, queued: OutboxRow[], meters: BikeMeters = 'hours_km'): Reading | null {
   let best = current
   for (const r of queued) {
     const h = num(r.body.hoursTenths)
     const k = num(r.body.km)
+    if (isPost(r, '/api/services')) {
+      const ev = evaluateServiceAgainstReading(meters, { hoursTenths: h, km: k }, best)
+      if (!ev.above) continue
+      const at = best
+        ? computeServiceReadingAt(day(r.body.at, r.createdAt), new Date(best.at), new Date(r.createdAt)).toISOString()
+        : new Date(r.createdAt).toISOString()
+      best = { at, hoursTenths: ev.next.hoursTenths, km: ev.next.km, pending: true }
+      continue
+    }
     // A km-only (or hours-only) bike's reading carries one meter.
     if (h === null && k === null) continue
     const at = str(r.body.at) ?? new Date(r.createdAt).toISOString()
@@ -83,14 +95,16 @@ export function overlay<T>(url: string, data: T, rows: OutboxRow[]): T {
         }
       }
     }
-    d.latestReading = latest(d.latestReading, readingsFor(rows, bikeId))
+    d.latestReading = latest(d.latestReading, readingUpdatesFor(rows, bikeId), (d.bike?.meters as BikeMeters | undefined) ?? 'hours_km')
     const touched = new Set(servicesFor(rows, bikeId).flatMap((r) => (Array.isArray(r.body.itemIds) ? (r.body.itemIds as string[]) : [])))
     for (const it of d.items ?? []) if (touched.has(it.id as string)) it.pendingSync = true
     return out as T
   }
 
   if (path === '/api/bikes' && Array.isArray(out)) {
-    for (const b of out as Array<{ id: string; latestReading: Reading | null }>) b.latestReading = latest(b.latestReading, readingsFor(rows, b.id))
+    for (const b of out as Array<{ id: string; meters?: BikeMeters; latestReading: Reading | null }>) {
+      b.latestReading = latest(b.latestReading, readingUpdatesFor(rows, b.id), b.meters ?? 'hours_km')
+    }
     for (const r of rows.filter((x) => isPost(x, '/api/bikes'))) {
       out.push({
         id: `pending-${r.clientId}`,

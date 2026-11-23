@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { db } from '../../../server/db/client'
-import { categories, documents, expenseItems, expenses, serviceItems, services, user } from '../../../server/db/schema'
+import { categories, documents, expenseItems, expenses, meterReadings, serviceItems, services, user } from '../../../server/db/schema'
 import { DEFAULT_CATEGORIES } from '../../../server/utils/categories-seed'
 import { createBike, itemRows, patchBike } from '../../../server/utils/bikes'
 import { itemHistory } from '../../../server/utils/item-history'
@@ -143,6 +143,111 @@ describe('createService', () => {
 
   it('accepts a date one day ahead (timezone slack)', async () => {
     await expect(svc({ at: day(-1) })).resolves.toBeTruthy()
+  })
+
+  describe('service above latest reading', () => {
+    it('returns structured above-latest-reading metadata without writing when updateReading is not set', async () => {
+      const beforeReadings = await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))
+      await expect(svc({ hoursTenths: 1450, km: 3900 })).rejects.toMatchObject({
+        statusCode: 400,
+        statusMessage: "Service: 145.0 h is more than the bike's current 142.0 h",
+        data: {
+          warn: 'above-latest-reading',
+          hoursAbove: true,
+          kmAbove: true,
+          current: { hoursTenths: 1420, km: 3800 },
+          next: { hoursTenths: 1450, km: 3900 },
+          bigJump: false,
+          deltaHoursTenths: 30,
+          deltaKm: 100,
+        },
+      })
+      await expect(svc({ hoursTenths: 2000, km: 3800 })).rejects.toMatchObject({
+        statusCode: 400,
+        data: { warn: 'above-latest-reading', hoursAbove: true, kmAbove: false, bigJump: true, deltaHoursTenths: 580 },
+      })
+      expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(beforeReadings.length)
+    })
+
+    it('creates a new reading and service atomically with updateReading: true, advances other items wear, and replays idempotently', async () => {
+      const clientId = crypto.randomUUID()
+      const readingClientId = crypto.randomUUID()
+      const it = await items()
+      const payload = {
+        clientId,
+        readingClientId,
+        at: day(0),
+        hoursTenths: 1520,
+        km: 3950,
+        by: 'diy',
+        itemIds: [it['Gearbox oil']!.id],
+        updateReading: true,
+      }
+      const detail = await createService(bike, payload)
+      expect(detail.latestReading).toMatchObject({ hoursTenths: 1520, km: 3950 })
+      const oil = detail.items.find((i) => i.name === 'Gearbox oil')!
+      const filter = detail.items.find((i) => i.name === 'Oil filter')!
+      expect(oil.status.state).toBe('ok')
+      expect(oil.last?.hoursTenths).toBe(1520)
+      expect(filter.status.sinceHoursTenths).toBe(520) // 152.0 - 100.0 (initial 142.0 advanced by +10 h)
+
+      // Replay creates neither duplicate service nor duplicate reading
+      await createService(bike, payload)
+      const rds = await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))
+      expect(rds).toHaveLength(2)
+      expect(rds.filter((r) => r.clientId === readingClientId)).toHaveLength(1)
+    })
+
+    it('preserves lower or blank second meter via Math.max on hours_km bikes, and skips reading insert if already caught up', async () => {
+      const it = await items()
+      const detail = await createService(bike, {
+        clientId: crypto.randomUUID(),
+        at: day(0),
+        hoursTenths: 1460,
+        km: 3750, // lower than current 3800
+        by: 'diy',
+        itemIds: [it['Gearbox oil']!.id],
+        updateReading: true,
+      })
+      expect(detail.latestReading).toMatchObject({ hoursTenths: 1460, km: 3800 })
+      const svcs = await listServices(uid, { bikeId: bike.id })
+      expect(svcs.find((s) => s.hoursTenths === 1460)).toMatchObject({ hoursTenths: 1460, km: 3750 })
+
+      // Multi-device catch-up: updateReading: true when current is now already higher does not insert a duplicate/lower reading
+      const beforeCount = (await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).length
+      await createService(bike, {
+        clientId: crypto.randomUUID(),
+        at: day(0),
+        hoursTenths: 1440,
+        km: 3790,
+        by: 'diy',
+        itemIds: [it['Oil filter']!.id],
+        updateReading: true,
+      })
+      expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(beforeCount)
+    })
+
+    it('rolls back the reading if expense/parts validation fails, and places backdated readings cleanly', async () => {
+      const beforeCount = (await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).length
+      await expect(
+        svc({ hoursTenths: 1500, km: 3900, updateReading: true, expenses: [{ amountCents: 100, categoryId: crypto.randomUUID(), description: 'bad' }] }),
+      ).rejects.toMatchObject({ statusCode: 400 })
+      expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(beforeCount)
+
+      // Paradoxical backdate: current reading is day(0) at 142.0 h, older reading at day(10) is 130.0 h; service at day(5) at 145.0 h
+      await db.insert(meterReadings).values({ bikeId: bike.id, userId: uid, at: new Date(`${day(10)}T10:00:00Z`), hoursTenths: 1300, km: 3500 })
+      const countNow = (await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).length
+      // With updateReading: true, still enforces assertNotAboveMetersOn unless confirmAboveReading: true — and rolls back the new reading!
+      await expect(svc({ at: day(5), hoursTenths: 1450, km: 3900, updateReading: true })).rejects.toMatchObject({
+        statusCode: 400,
+        data: { warn: 'above-reading' },
+      })
+      expect(await db.select().from(meterReadings).where(eq(meterReadings.bikeId, bike.id))).toHaveLength(countNow)
+
+      // Confirming both saves both atomically
+      const ok = await svc({ at: day(5), hoursTenths: 1450, km: 3900, updateReading: true, confirmAboveReading: true })
+      expect(ok.latestReading).toMatchObject({ hoursTenths: 1450, km: 3900 })
+    })
   })
 })
 

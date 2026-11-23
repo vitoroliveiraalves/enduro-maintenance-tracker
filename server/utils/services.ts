@@ -1,10 +1,11 @@
 import { keepCounted } from '../../shared/utils/meters'
+import { ABOVE_LATEST_READING, aboveLatestMessage, computeServiceReadingAt, evaluateServiceAgainstReading } from '../../shared/utils/service-reading'
 import { and, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { createError } from 'h3'
 import { db } from '../db/client'
 import { bikes, expenseItems, expenses, maintenanceItems, meterReadings, partMovements, parts, serviceItems, services } from '../db/schema'
 import type { Bike, Service } from '../db/schema'
-import { assertNotAboveMeters, bikeDetail, cleanDate, countedMeters, hoursDesc, isObj, latestReading, str } from './bikes'
+import { bikeDetail, cleanDate, countedMeters, hoursDesc, isObj, kmDesc, latestReading, str } from './bikes'
 import { bad, int, uuid } from './validate'
 import { applyMovement, qty } from './parts'
 import { amountCents, checkCategory, checkDocument, checkItemIds, description } from './expenses'
@@ -71,7 +72,7 @@ export async function assertNotAboveMetersOn(bike: Bike, at: string, done: { hou
     .select()
     .from(meterReadings)
     .where(and(eq(meterReadings.bikeId, bike.id), eq(meterReadings.userId, bike.userId), lt(meterReadings.at, endOfDay)))
-    .orderBy(desc(meterReadings.at), hoursDesc)
+    .orderBy(desc(meterReadings.at), hoursDesc, kmDesc, desc(meterReadings.createdAt))
     .limit(1)
   if (!r) return
   const on = `On ${r.at.getUTCDate()} ${MONTHS[r.at.getUTCMonth()]}`
@@ -95,10 +96,10 @@ export async function insertService(bike: Bike, raw: unknown, tx: Tx): Promise<s
 
   const at = cleanDate(raw.at, 'service')
   const { hoursTenths, km } = countedMeters(bike.meters, raw)
-  const current = await latestReading(bike.id, userId)
-  if (current) assertNotAboveMeters('Service', { hoursTenths, km }, current)
+  if (raw.updateReading !== undefined && typeof raw.updateReading !== 'boolean') throw bad('Invalid updateReading')
+  const updateReading = raw.updateReading === true
+  const readingClientId = raw.readingClientId === undefined || raw.readingClientId === null ? null : uuid(raw.readingClientId, 'readingClientId')
   if (raw.confirmAboveReading !== undefined && typeof raw.confirmAboveReading !== 'boolean') throw bad('Invalid confirmAboveReading')
-  await assertNotAboveMetersOn(bike, at, { hoursTenths, km }, tx, raw.confirmAboveReading === true)
   if (raw.by !== 'diy' && raw.by !== 'garage') throw bad('Invalid by')
   const garageName = raw.by === 'garage' && raw.garageName != null && raw.garageName !== '' ? str(raw.garageName, 'garageName') : null
   const notes = raw.notes == null || raw.notes === '' ? null : str(raw.notes, 'notes', 500)
@@ -117,12 +118,49 @@ export async function insertService(bike: Bike, raw: unknown, tx: Tx): Promise<s
     if (!isObj(e)) throw bad('Invalid expenses')
     costs.push({ amountCents: amountCents(e.amountCents), categoryId: await checkCategory(userId, e.categoryId, tx), description: description(e.description) })
   }
+
+  const current = await latestReading(bike.id, userId, tx)
+  const latestCheck = evaluateServiceAgainstReading(bike.meters, { hoursTenths, km }, current)
+  if (latestCheck.above && !updateReading) {
+    throw createError({
+      statusCode: 400,
+      statusMessage: aboveLatestMessage(latestCheck),
+      data: {
+        warn: ABOVE_LATEST_READING,
+        hoursAbove: latestCheck.hoursAbove,
+        kmAbove: latestCheck.kmAbove,
+        current: latestCheck.current,
+        next: latestCheck.next,
+        bigJump: latestCheck.bigJump,
+        deltaHoursTenths: latestCheck.deltaHoursTenths,
+        deltaKm: latestCheck.deltaKm,
+      },
+    })
+  }
+
   const [svc] = await tx
     .insert(services)
     .values({ bikeId: bike.id, userId, clientId, at, hoursTenths, km, by: raw.by as 'diy' | 'garage', garageName, notes, topUp, topUpMl, documentId })
     .onConflictDoNothing({ target: [services.userId, services.clientId] })
     .returning({ id: services.id })
   if (!svc) return null // lost a race with a replay of the same clientId
+
+  if (latestCheck.above && updateReading && current) {
+    await tx
+      .insert(meterReadings)
+      .values({
+        bikeId: bike.id,
+        userId,
+        clientId: readingClientId,
+        at: computeServiceReadingAt(at, current.at, new Date()),
+        hoursTenths: latestCheck.next.hoursTenths,
+        km: latestCheck.next.km,
+        condition: 'normal',
+      })
+      .onConflictDoNothing({ target: [meterReadings.userId, meterReadings.clientId] })
+  }
+
+  await assertNotAboveMetersOn(bike, at, { hoursTenths, km }, tx, raw.confirmAboveReading === true)
   await tx.insert(serviceItems).values(itemIds.map((itemId) => ({ serviceId: svc.id, itemId })))
   for (const c of costs) {
     const [exp] = await tx

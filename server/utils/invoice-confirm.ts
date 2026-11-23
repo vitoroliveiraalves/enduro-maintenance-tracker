@@ -64,6 +64,9 @@ export async function confirmInvoice(doc: Document, bike: Bike, raw: unknown): P
   if (!raw.lines.length) throw bad('Add at least one line')
   const at = cleanDate(raw.at, 'invoice')
   const { hoursTenths, km } = countedMeters(bike.meters, raw)
+  if (raw.updateReading !== undefined && typeof raw.updateReading !== 'boolean') throw bad('Invalid updateReading')
+  const updateReading = raw.updateReading === true
+  const readingClientId = raw.readingClientId === undefined || raw.readingClientId === null ? undefined : uuid(raw.readingClientId, 'readingClientId')
   const garageName = raw.garageName == null || raw.garageName === '' ? null : str(raw.garageName, 'garageName')
   const number = raw.number == null || raw.number === '' ? null : str(raw.number, 'number', 60)
   const nif = raw.supplierNif == null || raw.supplierNif === '' ? null : String(raw.supplierNif).replace(/\s/g, '')
@@ -107,7 +110,19 @@ export async function confirmInvoice(doc: Document, bike: Bike, raw: unknown): P
     const itemIds = [...new Set(lines.flatMap((l) => l.itemIds))]
     let serviceId: string | null = null
     if (itemIds.length) {
-      serviceId = await insertService(bike, { clientId, at, hoursTenths, km, by: 'garage', garageName, itemIds, documentId: fresh.id, confirmAboveReading: raw.confirmAboveReading === true }, tx)
+      serviceId = await insertService(bike, {
+        clientId,
+        at,
+        hoursTenths,
+        km,
+        by: 'garage',
+        garageName,
+        itemIds,
+        documentId: fresh.id,
+        confirmAboveReading: raw.confirmAboveReading === true,
+        updateReading,
+        ...(readingClientId ? { readingClientId } : {}),
+      }, tx)
       if (!serviceId) throw alreadySaved()
     }
 

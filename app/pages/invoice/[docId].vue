@@ -4,8 +4,10 @@ import { defaultCategory, matchLineToItems } from '../../../server/domain/invoic
 import type { LineKind } from '../../../server/domain/invoice-match'
 import type { BikeSummary } from '../../../server/domain/item-row'
 import { parseCents, parseDecimal, todayLocal } from '~/lib/parse-number'
+import { formatExceededMeters } from '~/lib/service-reading'
 import { errorMessage, statusOf } from '~/offline/outbox'
 import { msgs } from '~/lib/i18n'
+import { evaluateServiceAgainstReading, type ServiceReadingCheck } from '../../../shared/utils/service-reading'
 const { t } = useI18n()
 
 type Doc = {
@@ -110,13 +112,40 @@ const error = ref('')
 const mismatch = ref<number | null>(null)
 /** The service's meters are above the reading on its day: the rider may still save. */
 const readingWarn = ref<string | null>(null)
+/** The service's meters are above the vehicle's latest reading: prompt the rider to update it too. */
+const latestPrompt = ref<ServiceReadingCheck | null>(null)
 const askDiscard = ref(false)
 // Changing a saved invoice: the review form, filled with what is saved; Save replaces it in one go.
 const changing = ref(false)
 const askDelete = ref(false)
 let keepItems = false // the first item load after filling keeps the saved item links
 let confirmClientId = crypto.randomUUID()
+let readingClientId = crypto.randomUUID()
 let timer: ReturnType<typeof setTimeout> | null = null
+
+const hasServiceLines = computed(() => lines.value.some((l) => !l.shelf && l.itemIds.length > 0))
+const currentLatestReading = computed(() => {
+  const r = readings.value[0]
+  if (r) return { hoursTenths: r.hoursTenths, km: r.km }
+  const b = bikes.value.find((x) => x.id === bikeId.value)?.latestReading
+  return b ? { hoursTenths: b.hoursTenths, km: b.km } : null
+})
+const aboveLatest = computed(() => {
+  if (!hasServiceLines.value) return null
+  const h = hasHours.value && hoursText.value.trim() ? parseDecimal(hoursText.value) : null
+  const k = hasKm.value && kmText.value.trim() ? parseDecimal(kmText.value) : null
+  const check = evaluateServiceAgainstReading(
+    bikeMeters.value,
+    {
+      hoursTenths: h !== null && h >= 0 ? Math.round(h * 10) : null,
+      km: k !== null && k >= 0 ? Math.round(k) : null,
+    },
+    currentLatestReading.value,
+  )
+  return check.above ? check : null
+})
+const aboveLatestDisplay = computed(() => (aboveLatest.value ? formatExceededMeters(aboveLatest.value) : null))
+const latestDisplay = computed(() => (latestPrompt.value ? formatExceededMeters(latestPrompt.value) : null))
 
 const isQr = computed(() => !!doc.value?.qrRaw)
 const editable = computed(() => doc.value?.status === 'review' || doc.value?.status === 'manual' || changing.value)
@@ -211,11 +240,23 @@ function defaultMeters() {
   kmText.value = hasKm.value && best?.km != null ? String(best.km) : ''
 }
 
+/** What the rider already accepted on this save attempt ("Save anyway" / "Update reading & save"); reset by a plain Save. */
+let accepted = { totals: false, reading: false, updateReading: false }
+
+function clearReadingPrompt() {
+  latestPrompt.value = null
+  accepted.updateReading = false
+}
+
 watch(bikeId, () => {
   if (!keepItems) metersTouched.value = false // another bike's hours/km mean nothing here
+  clearReadingPrompt()
   return loadBike()
 })
-watch(at, defaultMeters)
+watch(at, () => {
+  clearReadingPrompt()
+  defaultMeters()
+})
 
 onMounted(async () => {
   try {
@@ -244,6 +285,7 @@ const shelfParts = ref<Part[]>([])
 let partsLoaded = false
 async function setShelf(l: Line, on: boolean) {
   l.shelf = on
+  clearReadingPrompt()
   if (on && !l.shelfName.trim()) l.shelfName = l.description.slice(0, 80)
   if (!on || partsLoaded) return
   partsLoaded = true
@@ -263,6 +305,7 @@ function pickPart(l: Line, p: Part | null) {
 }
 function toggleItem(l: Line, itemId: string) {
   l.itemIds = l.itemIds.includes(itemId) ? l.itemIds.filter((x) => x !== itemId) : [...l.itemIds, itemId]
+  clearReadingPrompt()
 }
 
 const confirmLabel = computed(() => {
@@ -286,6 +329,8 @@ async function startChange() {
   error.value = ''
   mismatch.value = null
   readingWarn.value = null
+  latestPrompt.value = null
+  accepted = { totals: false, reading: false, updateReading: false }
   garageName.value = f.garageName ?? ''
   nif.value = doc.value!.supplierNif ?? ''
   number.value = doc.value!.number ?? ''
@@ -324,6 +369,8 @@ function cancelChange() {
   error.value = ''
   mismatch.value = null
   readingWarn.value = null
+  latestPrompt.value = null
+  accepted = { totals: false, reading: false, updateReading: false }
 }
 
 async function deleteInvoice() {
@@ -372,17 +419,20 @@ async function retryRead() {
   }
 }
 
-/** What the rider already accepted on this save attempt ("Save anyway"); reset by a plain Save. */
-let accepted = { totals: false, reading: false }
-
-async function confirm(accept?: 'totals' | 'reading') {
+async function confirm(accept?: 'totals' | 'reading' | 'updateReading') {
   if (busy.value) return
   error.value = ''
   if (!accept) {
     mismatch.value = null
     readingWarn.value = null
-    accepted = { totals: false, reading: false }
-  } else accepted[accept] = true
+    latestPrompt.value = null
+    accepted = { totals: false, reading: false, updateReading: false }
+  } else {
+    accepted[accept] = true
+    if (accept === 'totals') mismatch.value = null
+    if (accept === 'reading') readingWarn.value = null
+    if (accept === 'updateReading') latestPrompt.value = null
+  }
   const r = t.value.review
   if (!bikeId.value) return void (error.value = r.pickBike)
   if (!lines.value.length) return void (error.value = r.oneLine)
@@ -408,22 +458,36 @@ async function confirm(accept?: 'totals' | 'reading') {
   const k = hasKm.value && kmText.value.trim() ? parseDecimal(kmText.value) : undefined
   if (h === null || (h != null && h < 0)) return void (error.value = r.hoursNumber)
   if (k === null || (k != null && k < 0)) return void (error.value = r.kmNumber)
+  const hoursTenths = h != null ? Math.round(h * 10) : null
+  const kmVal = k != null ? Math.round(k) : null
+  if (out.some((l) => l.itemIds.length > 0) && !accepted.updateReading) {
+    const evalLatest = evaluateServiceAgainstReading(bikeMeters.value, { hoursTenths, km: kmVal }, currentLatestReading.value)
+    if (evalLatest.above) {
+      latestPrompt.value = evalLatest
+      return
+    }
+  }
   busy.value = true
   try {
     await mutate(`/api/documents/${id}/confirm`, {
       clientId: confirmClientId,
       bikeId: bikeId.value,
       at: at.value,
-      ...(h != null ? { hoursTenths: Math.round(h * 10) } : {}),
-      ...(k != null ? { km: Math.round(k) } : {}),
+      ...(hoursTenths != null ? { hoursTenths } : {}),
+      ...(kmVal != null ? { km: kmVal } : {}),
       garageName: garageName.value.trim(),
       ...(isQr.value ? {} : { supplierNif: nif.value.trim(), number: number.value.trim() }),
       lines: out,
       forceTotals: accepted.totals,
       ...(accepted.reading ? { confirmAboveReading: true } : {}),
+      ...(accepted.updateReading ? { updateReading: true, readingClientId } : {}),
       ...(changing.value ? { replace: true } : {}),
     })
+    const didUpdateReading = accepted.updateReading
     confirmClientId = crypto.randomUUID()
+    readingClientId = crypto.randomUUID()
+    accepted = { totals: false, reading: false, updateReading: false }
+    if (didUpdateReading) void store.fetchBikes().catch(() => {})
     if (changing.value) {
       useToast().show(r.changed(out.length, money(out.reduce((sum, l) => sum + l.amountCents, 0))))
       store.setLast(bikeId.value)
@@ -436,11 +500,23 @@ async function confirm(accept?: 'totals' | 'reading') {
     store.setLast(bikeId.value)
     await navigateTo(`/bikes/${bikeId.value}`)
   } catch (e) {
-    const { data } = e as { data?: { error?: string; diffCents?: number; statusMessage?: string; data?: { warn?: string } } }
+    const { data } = e as { data?: { error?: string; diffCents?: number; statusMessage?: string; data?: { warn?: string } & Partial<ServiceReadingCheck> } }
     mismatch.value = null
     readingWarn.value = null
+    latestPrompt.value = null
     if (data?.error === 'totals-mismatch') mismatch.value = data.diffCents ?? 0
-    else if (data?.data?.warn === 'above-reading') readingWarn.value = serverText(data.statusMessage ?? '')
+    else if (data?.data?.warn === 'above-latest-reading' && data.data.current && data.data.next) {
+      latestPrompt.value = {
+        above: true,
+        hoursAbove: !!data.data.hoursAbove,
+        kmAbove: !!data.data.kmAbove,
+        current: data.data.current,
+        next: data.data.next,
+        bigJump: !!data.data.bigJump,
+        deltaHoursTenths: data.data.deltaHoursTenths ?? 0,
+        deltaKm: data.data.deltaKm ?? 0,
+      }
+    } else if (data?.data?.warn === 'above-reading') readingWarn.value = serverText(data.statusMessage ?? '')
     else if (statusOf(e) === 409) {
       // Saved already (a retry after a lost answer, or another tab): that is what the rider wanted.
       useToast().show(r.alreadySaved)
@@ -611,16 +687,19 @@ async function discard() {
                 <div class="mt-3 grid gap-2.5" :class="hasHours && hasKm ? 'grid-cols-2' : 'grid-cols-1'">
                   <label v-if="hasHours" :class="label">
                     {{ t.review.hoursAtTime }}
-                    <input v-model="hoursText" inputmode="decimal" autocomplete="off" data-testid="inv-hours" :class="field" @input="metersTouched = true">
+                    <input v-model="hoursText" inputmode="decimal" autocomplete="off" data-testid="inv-hours" :class="field" @input="metersTouched = true; clearReadingPrompt()">
                   </label>
                   <label v-if="hasKm" :class="label">
                     {{ t.review.kmAtTime }}
-                    <input v-model="kmText" inputmode="numeric" autocomplete="off" data-testid="inv-km" :class="field" @input="metersTouched = true">
+                    <input v-model="kmText" inputmode="numeric" autocomplete="off" data-testid="inv-km" :class="field" @input="metersTouched = true; clearReadingPrompt()">
                   </label>
                 </div>
                 <p v-if="(hoursText || kmText) && !metersTouched" class="mt-1.5 text-xs text-muted" data-testid="meters-hint">{{ t.review.fromReading(date(at)) }}</p>
                 <p v-else-if="!hoursText && !kmText && !metersTouched && readings.length" class="mt-1.5 text-xs text-muted" data-testid="meters-missing">
                   {{ t.review.noReading(date(at), hasHours) }}
+                </p>
+                <p v-if="aboveLatestDisplay && !latestPrompt" class="mt-1.5 text-xs text-warn-text" data-testid="inv-above-latest-hint">
+                  {{ t.markDone.aboveLatestHint(aboveLatestDisplay.current) }}
                 </p>
               </template>
             </section>
@@ -764,6 +843,33 @@ async function discard() {
               <p class="text-warn-text">{{ readingWarn }}</p>
               <p class="mt-1 text-muted">{{ t.review.aboveReading }}</p>
               <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="force-reading" @click="confirm('reading')">{{ t.review.saveAnyway }}</button>
+            </div>
+            <div v-if="latestPrompt && latestDisplay" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="above-latest-reading">
+              <p class="font-semibold text-warn-text">{{ t.markDone.aboveLatestTitle(latestDisplay.entered, latestDisplay.current) }}</p>
+              <p class="mt-1 text-text/90">{{ t.review.aboveLatestAsk(latestDisplay.next) }}</p>
+              <p v-if="latestPrompt.bigJump && latestDisplay.jumpParts.length" class="mt-1.5 font-semibold text-warn-text" data-testid="inv-big-jump-warn">
+                {{ t.markDone.aboveLatestBigJump(latestDisplay.jumpParts) }}
+              </p>
+              <div class="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  class="min-h-11 flex-1 rounded-lg bg-accent px-3 py-2 font-bold text-on-accent active:scale-95 disabled:opacity-60"
+                  :disabled="busy"
+                  data-testid="confirm-update-reading"
+                  @click="confirm('updateReading')"
+                >
+                  {{ t.review.updateReadingAndSave }}
+                </button>
+                <button
+                  type="button"
+                  class="min-h-11 rounded-lg border border-text/15 bg-bg px-4 py-2 font-semibold text-text active:scale-95"
+                  :disabled="busy"
+                  data-testid="fix-latest-reading"
+                  @click="clearReadingPrompt()"
+                >
+                  {{ t.review.fixIt }}
+                </button>
+              </div>
             </div>
             <p v-if="error" role="alert" class="mt-3 text-sm text-danger-text" data-testid="inv-error">{{ error }}</p>
 

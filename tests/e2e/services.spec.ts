@@ -206,3 +206,81 @@ test('mark done above the reading on its day → a warning the rider can accept'
   const svcs = (await (await page.request.get(`/api/services?bikeId=${bikeId}`)).json()) as Array<{ km: number | null }>
   expect(svcs.map((s) => s.km)).toContain(3600)
 })
+
+test('mark done and top-up above latest reading → prompts to update latest reading, Fix it, big-jump note, Update & save', async ({ page }) => {
+  await signUpFresh(page)
+  const res = await page.request.post('/api/bikes', {
+    data: bikeBody('Latest Prompt Bike', [
+      { name: 'Gearbox oil', everyHoursTenths: 150, lastDone: { at: new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10), hoursTenths: 1300, km: 3500 } },
+    ]),
+  })
+  expect(res.ok()).toBeTruthy()
+  const bikeId = ((await res.json()) as { id: string }).id
+
+  await page.goto(`/bikes/${bikeId}`)
+  await page.getByTestId('item-row').filter({ hasText: 'Gearbox oil' }).click()
+  await page.getByTestId('mark-done').click()
+
+  // Big jump shows typo warning in prompt; Fix it returns to form and focuses input
+  await page.getByTestId('md-hours').fill('1450')
+  await expect(page.getByTestId('md-above-latest-hint')).toContainText('Above latest reading')
+  await page.getByTestId('md-save').click()
+  await expect(page.getByTestId('md-update-reading-prompt')).toContainText('1450.0 h is above the latest reading')
+  await expect(page.getByTestId('md-big-jump-warn')).toContainText('check for a typo')
+  await page.getByTestId('md-update-reading-fix').click()
+  await expect(page.getByTestId('md-update-reading-prompt')).toHaveCount(0)
+
+  // Fix typo to 145,5 h and accept Update & save
+  await page.getByTestId('md-hours').fill('145,5')
+  await page.getByTestId('md-save').click()
+  const prompt = page.getByTestId('md-update-reading-prompt')
+  await expect(prompt).toContainText('145.5 h is above the latest reading (142.5 h)')
+  await expect(prompt).toContainText('Update the latest reading to 145.5 h')
+  await expect(page.getByTestId('md-big-jump-warn')).toHaveCount(0)
+  await page.getByTestId('md-update-reading-confirm').click()
+  await expect(page.getByTestId('mark-done-sheet')).toHaveCount(0)
+  await expect(page.getByTestId('toast')).toContainText('reading updated')
+
+  await page.getByTestId('back-to-bike').click()
+  await expect(page.getByTestId('hours-value')).toHaveText('145.5 h')
+
+  // km-only car top-up above latest reading updates reading without resetting service interval
+  const carRes = await page.request.post('/api/bikes', {
+    data: {
+      clientId: crypto.randomUUID(),
+      name: 'TopUp Prompt Car',
+      make: 'VW',
+      model: 'Golf',
+      year: 2019,
+      vehicleType: 'car',
+      meters: 'km',
+      km: 100_500,
+      items: [
+        {
+          name: 'Engine oil + filter',
+          everyKm: 15_000,
+          everyMonths: 12,
+          lastDone: { at: new Date(Date.now() - 20 * 86_400_000).toISOString().slice(0, 10), km: 100_000 },
+        },
+      ],
+    },
+  })
+  expect(carRes.ok()).toBeTruthy()
+  const car = (await carRes.json()) as { id: string }
+  await page.goto(`/bikes/${car.id}`)
+  const beforeState = await page.getByTestId('item-row').first().getByTestId('item-state').textContent()
+  await page.getByTestId('item-row').first().click()
+  await page.getByTestId('mark-done').click()
+  await page.getByTestId('md-mode-topup').click()
+  await page.getByTestId('md-topup-preset-500').click()
+  await page.getByTestId('md-km').fill('101000')
+  await page.getByTestId('md-save').click()
+  await expect(page.getByTestId('md-update-reading-prompt')).toContainText('save this top-up')
+  await page.getByTestId('md-update-reading-confirm').click()
+  await expect(page.getByTestId('mark-done-sheet')).toHaveCount(0)
+  await expect(page.getByTestId('item-topup-rate')).toHaveText('0.50 L / 1 000 km')
+  await expect(page.getByTestId('item-state')).toHaveText(/14\s000 km left/)
+  expect(beforeState).toBe('11 months left')
+  await page.getByTestId('back-to-bike').click()
+  await expect(page.getByTestId('km-value')).toHaveText(/101\s000/)
+})

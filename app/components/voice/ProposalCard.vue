@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { categoryLabel } from '~/lib/server-text'
-import { cardTitle, fillMeters, metersOf, type CardCtx, type Draft } from '~/lib/voice-cards'
+import { formatExceededMeters } from '~/lib/service-reading'
+import { cardTitle, fillMeters, metersOf, serviceReadingCheck, type CardCtx, type Draft } from '~/lib/voice-cards'
 const { t } = useI18n()
 
 const d = defineModel<Draft>({ required: true })
-const props = defineProps<{ ctx: CardCtx; items: Record<string, Array<{ id: string; name: string }>> }>()
-defineEmits<{ remove: [] }>()
+const props = defineProps<{ ctx: CardCtx; items: Record<string, Array<{ id: string; name: string }>>; allCards?: Draft[] }>()
+const emit = defineEmits<{ remove: []; saveOne: [] }>()
 
 const m = computed(() => metersOf(d.value, props.ctx))
 const bikeName = (id: string) => props.ctx.bikes.find((b) => b.id === id)?.name ?? t.value.card.unknownBike
@@ -23,6 +24,36 @@ const bikeItems = computed(() => {
   return d.value.itemChoices ? all.filter((i) => d.value.itemChoices!.includes(i.id)) : all
 })
 const done = computed(() => d.value.status === 'saved')
+
+const aboveLatest = computed(() => {
+  if (d.value.kind !== 'service' || !d.value.bikeId) return null
+  const check = serviceReadingCheck(d.value, props.allCards ?? [], props.ctx)
+  return check.above ? check : null
+})
+const aboveLatestDisplay = computed(() => (aboveLatest.value ? formatExceededMeters(aboveLatest.value) : null))
+
+watch(
+  () => [d.value.hours, d.value.km, d.value.bikeId, d.value.at],
+  () => {
+    d.value.aboveLatestPrompt = false
+    d.value.aboveReadingWarn = ''
+    if (!aboveLatest.value) d.value.updateReading = false
+  },
+)
+
+function confirmUpdateReadingAndSave() {
+  d.value.updateReading = true
+  d.value.aboveLatestPrompt = false
+  d.value.error = ''
+  emit('saveOne')
+}
+
+function confirmBackdatedAndSave() {
+  d.value.confirmAboveReading = true
+  d.value.aboveReadingWarn = ''
+  d.value.error = ''
+  emit('saveOne')
+}
 
 function pickBike(id: string) {
   d.value.bikeId = id
@@ -96,6 +127,21 @@ const label = 'block text-xs text-muted'
       <div v-if="['reading', 'correct_total', 'service'].includes(d.kind) && d.bikeId" class="grid gap-2" :class="countsHours(m) && countsKm(m) ? 'grid-cols-2' : 'grid-cols-1'">
         <label v-if="countsHours(m)" :class="label">{{ t.common.hours }}<input v-model="d.hours" inputmode="decimal" :class="field" data-testid="card-hours"></label>
         <label v-if="countsKm(m)" :class="label">{{ t.common.km }}<input v-model="d.km" inputmode="numeric" :class="field" data-testid="card-km"></label>
+      </div>
+
+      <div
+        v-if="d.kind === 'service' && aboveLatest && aboveLatestDisplay && !done"
+        class="rounded-lg border border-warn/40 bg-warn/10 p-2.5 text-xs space-y-1.5"
+        data-testid="card-above-latest"
+      >
+        <p class="font-semibold text-warn-text">{{ t.markDone.aboveLatestTitle(aboveLatestDisplay.entered, aboveLatestDisplay.current) }}</p>
+        <p v-if="aboveLatest.bigJump && aboveLatestDisplay.jumpParts.length" class="font-semibold text-warn-text">
+          {{ t.markDone.aboveLatestBigJump(aboveLatestDisplay.jumpParts) }}
+        </p>
+        <label class="flex min-h-10 items-center gap-2 text-text cursor-pointer">
+          <input v-model="d.updateReading" type="checkbox" class="size-4 accent-accent shrink-0" data-testid="card-update-reading" @change="d.aboveLatestPrompt = false; d.error = ''">
+          <span>{{ t.card.updateLatestReading(aboveLatestDisplay.next) }}</span>
+        </label>
       </div>
 
       <template v-if="d.kind === 'service'">
@@ -251,5 +297,23 @@ const label = 'block text-xs text-muted'
     </fieldset>
 
     <p v-if="d.status === 'failed'" role="alert" class="mt-2 text-sm text-danger-text" data-testid="card-error">{{ d.error }}</p>
+    <button
+      v-if="d.status === 'failed' && d.aboveLatestPrompt && aboveLatest"
+      type="button"
+      class="mt-2 min-h-11 w-full rounded-lg bg-accent px-3 py-2 text-sm font-bold text-on-accent active:scale-95"
+      data-testid="card-confirm-update-reading"
+      @click="confirmUpdateReadingAndSave"
+    >
+      {{ t.review.updateReadingAndSave }}
+    </button>
+    <button
+      v-if="d.status === 'failed' && d.aboveReadingWarn"
+      type="button"
+      class="mt-2 min-h-11 w-full rounded-lg bg-warn px-3 py-2 text-sm font-semibold text-on-warn active:scale-95"
+      data-testid="card-force-reading"
+      @click="confirmBackdatedAndSave"
+    >
+      {{ t.markDone.saveAnyway }}
+    </button>
   </li>
 </template>

@@ -73,6 +73,7 @@ export function countedMeters(meters: BikeMeters, o: Obj): { hoursTenths: number
 /** Newest reading first; a reading without hours sorts after one with them. */
 export const hoursDesc = sql`${meterReadings.hoursTenths} desc nulls last`
 export const hoursAsc = sql`${meterReadings.hoursTenths} asc nulls last`
+export const kmDesc = sql`${meterReadings.km} desc nulls last`
 
 /** Throws 400 when hours/km are above the bike's current meters. */
 export function assertNotAboveMeters(
@@ -239,12 +240,16 @@ const defOf = (i: MaintenanceItem, meters: BikeMeters): ItemDef => countedDef(me
   conditionMultipliers: i.conditionMultipliers,
 })
 
-export async function latestReading(bikeId: string, userId: string) {
-  const [r] = await db
+export async function latestReading(
+  bikeId: string,
+  userId: string,
+  t: Pick<typeof db, 'select'> = db,
+) {
+  const [r] = await t
     .select()
     .from(meterReadings)
     .where(and(eq(meterReadings.bikeId, bikeId), eq(meterReadings.userId, userId)))
-    .orderBy(desc(meterReadings.at), hoursDesc)
+    .orderBy(desc(meterReadings.at), hoursDesc, kmDesc, desc(meterReadings.createdAt))
     .limit(1)
   return r ?? null
 }

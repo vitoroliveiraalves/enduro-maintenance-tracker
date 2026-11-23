@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { draftFrom, requestFor, type CardCtx } from '../../../app/lib/voice-cards'
+import { draftFrom, effectiveLatestForService, requestFor, serviceReadingCheck, type CardCtx } from '../../../app/lib/voice-cards'
 import { sourceLines } from '../../../app/lib/voice-sources'
 import { formatMoney } from '../../../app/lib/format'
 
@@ -96,11 +96,34 @@ describe('voice cards', () => {
     })
 
     const dp = draftFrom({ kind: 'delete_part', partId: P1 }, ctx)
+    expect(dp).toBeTruthy() // sanity anchor
     expect(requestFor(dp, ctx)).toEqual({
       url: `/api/parts/${P1}`,
       method: 'DELETE',
       body: {},
     })
+  })
+
+  it('serviceReadingCheck detects above latest reading, accounts for pending reading cards, and sends updateReading when opted in', () => {
+    const svc = draftFrom({ kind: 'service', bikeId: B1, itemIds: [I1], at: '2026-11-08', hoursTenths: 1450, by: 'diy' }, ctx)
+    expect(serviceReadingCheck(svc, [svc], ctx)).toMatchObject({
+      above: true,
+      hoursAbove: true,
+      next: { hoursTenths: 1450, km: 3800 },
+    })
+
+    // Opt in includes updateReading and readingClientId
+    svc.updateReading = true
+    expect(requestFor(svc, ctx)).toMatchObject({
+      url: '/api/services',
+      body: { bikeId: B1, hoursTenths: 1450, updateReading: true, readingClientId: svc.readingClientId },
+    })
+
+    // Sibling pending reading card in the same batch at 146.0 h prevents redundant above prompt
+    svc.updateReading = false
+    const rd = draftFrom({ kind: 'reading', bikeId: B1, hoursTenths: 1460, km: 3900 }, ctx)
+    expect(effectiveLatestForService(svc, [svc, rd], ctx)).toEqual({ hoursTenths: 1460, km: 3900 })
+    expect(serviceReadingCheck(svc, [svc, rd], ctx).above).toBe(false)
   })
 })
 

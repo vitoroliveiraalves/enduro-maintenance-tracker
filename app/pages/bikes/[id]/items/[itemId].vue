@@ -106,14 +106,28 @@ async function removeItem() {
 }
 
 const toast = useToast()
-async function onDone(detail?: unknown, meta?: { topUp: boolean }) {
+async function onDone(detail?: unknown, meta?: { topUp: boolean; readingUpdated: boolean }) {
   const name = hist.value && itemLabel(hist.value.item.name)
+  const queued = isQueued(detail)
+  const ru = !!meta?.readingUpdated
   if (name) {
-    if (meta?.topUp) toast.show(t.value.item.toppedUp(name))
-    else toast.show(isQueued(detail) ? t.value.item.doneHere(name) : t.value.item.done(name))
+    if (meta?.topUp) {
+      toast.show(
+        ru
+          ? (queued ? t.value.item.toppedUpWithReadingHere(name) : t.value.item.toppedUpWithReading(name))
+          : (queued ? t.value.item.toppedUpHere(name) : t.value.item.toppedUp(name)),
+      )
+    } else {
+      toast.show(
+        ru
+          ? (queued ? t.value.item.doneWithReadingHere(name) : t.value.item.doneWithReading(name))
+          : (queued ? t.value.item.doneHere(name) : t.value.item.done(name)),
+      )
+    }
   }
   await load()
   fillEditor(hist.value!.item)
+  if (ru) void useBikesStore().fetchBikes().catch(() => {})
 }
 
 async function saveIntervals() {

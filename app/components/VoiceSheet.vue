@@ -2,9 +2,10 @@
 import { itemLabel, serverText } from '~/lib/server-text'
 import { tick } from '~/lib/haptics'
 // Listening → editable transcript → answer (with the facts it used) and/or cards to review and save.
-import { draftFrom, requestFor, type CardCtx, type Draft } from '~/lib/voice-cards'
+import { draftFrom, requestFor, serviceReadingCheck, type CardCtx, type Draft } from '~/lib/voice-cards'
 import { sourceLines } from '~/lib/voice-sources'
 import { errorMessage } from '~/offline/outbox'
+import { evaluateServiceAgainstReading } from '../../shared/utils/service-reading'
 
 const { t, locale } = useI18n()
 const voice = useVoice()
@@ -69,26 +70,90 @@ watch(result, async (r) => {
 
 const toSave = computed(() => cards.value.filter((c) => c.status !== 'saved'))
 
-/** One card at a time through the existing routes; each shows Saved or why it failed (Retry = Save again). */
+async function saveCard(c: Draft): Promise<boolean> {
+  const req = requestFor(c, ctx.value)
+  if ('error' in req) {
+    Object.assign(c, { status: 'failed', error: req.error })
+    return false
+  }
+  if (c.kind === 'service') {
+    const check = serviceReadingCheck(c, cards.value, ctx.value)
+    if (check.above && !c.updateReading) {
+      Object.assign(c, { aboveLatestPrompt: true, status: 'failed', error: t.value.card.updateReadingRequired })
+      return false
+    }
+  }
+  c.status = 'saving'
+  c.error = ''
+  try {
+    await mutate(req.url, req.body, req.method ? { method: req.method } : { queue: true })
+    Object.assign(c, { status: 'saved', error: '', aboveLatestPrompt: false, aboveReadingWarn: '' })
+    if (c.kind === 'reading' || c.kind === 'correct_total' || (c.kind === 'service' && c.updateReading)) {
+      const bike = ctx.value.bikes.find((b) => b.id === c.bikeId)
+      if (bike) {
+        const body = req.body as { hoursTenths?: number; km?: number }
+        if (c.kind === 'service') {
+          const merged = evaluateServiceAgainstReading(
+            bike.meters,
+            { hoursTenths: body.hoursTenths ?? null, km: body.km ?? null },
+            bike.latestReading,
+          )
+          if (merged.above) {
+            bike.latestReading = { at: new Date().toISOString(), hoursTenths: merged.next.hoursTenths, km: merged.next.km }
+          }
+        } else {
+          bike.latestReading = {
+            at: new Date().toISOString(),
+            hoursTenths: body.hoursTenths ?? bike.latestReading?.hoursTenths ?? null,
+            km: body.km ?? bike.latestReading?.km ?? null,
+          }
+        }
+      }
+    }
+    return true
+  } catch (e) {
+    const errData = (e as { data?: { statusMessage?: string; data?: { warn?: string } } }).data
+    if (c.kind === 'service' && errData?.data?.warn === 'above-latest-reading') {
+      Object.assign(c, {
+        aboveLatestPrompt: true,
+        status: 'failed',
+        error: serverText(errData.statusMessage ?? t.value.card.updateReadingRequired),
+      })
+      return false
+    }
+    if (c.kind === 'service' && errData?.data?.warn === 'above-reading' && errData.statusMessage) {
+      Object.assign(c, {
+        aboveReadingWarn: serverText(errData.statusMessage),
+        status: 'failed',
+        error: serverText(errData.statusMessage),
+      })
+      return false
+    }
+    Object.assign(c, { status: 'failed', error: errorMessage(e, t.value.voiceSheet.saveOneFailed) })
+    return false
+  }
+}
+
+async function saveSingle(c: Draft) {
+  if (saving.value) return
+  saving.value = true
+  try {
+    if (await saveCard(c)) syncTick.value++
+  } finally {
+    saving.value = false
+  }
+}
+
+/** Readings go before services so a reading + service batch shares the updated meter; each shows Saved or why it failed. */
 async function saveAll() {
   if (saving.value) return
   saving.value = true
   let any = false
+  const priority = (c: Draft) => (c.kind === 'reading' || c.kind === 'correct_total' ? 0 : 1)
+  const ordered = [...toSave.value].sort((a, b) => priority(a) - priority(b))
   try {
-    for (const c of toSave.value) {
-      const req = requestFor(c, ctx.value)
-      if ('error' in req) {
-        Object.assign(c, { status: 'failed', error: req.error })
-        continue
-      }
-      c.status = 'saving'
-      try {
-        await mutate(req.url, req.body, req.method ? { method: req.method } : { queue: true })
-        Object.assign(c, { status: 'saved', error: '' })
-        any = true
-      } catch (e) {
-        Object.assign(c, { status: 'failed', error: errorMessage(e, t.value.voiceSheet.saveOneFailed) })
-      }
+    for (const c of ordered) {
+      if (await saveCard(c)) any = true
     }
   } finally {
     saving.value = false
@@ -210,7 +275,7 @@ watch(open, (v) => {
     <!-- Cards outlive a follow-up: still visible while it is listening or if it fails. -->
       <p v-if="ctxError" role="alert" class="mt-3 text-sm text-danger-text">{{ ctxError }}</p>
       <ul v-if="cards.length" class="mt-3 space-y-2">
-        <VoiceProposalCard v-for="(c, i) in cards" :key="c.key" v-model="cards[i]!" :ctx="ctx" :items="items" @remove="cards.splice(i, 1)" />
+        <VoiceProposalCard v-for="(c, i) in cards" :key="c.key" v-model="cards[i]!" :ctx="ctx" :items="items" :all-cards="cards" @remove="cards.splice(i, 1)" @save-one="saveSingle(c)" />
       </ul>
       <button
         v-if="toSave.length"
