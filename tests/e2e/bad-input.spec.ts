@@ -272,5 +272,18 @@ test('bad input is a 400/404, never a 500', async ({ request }) => {
   const scanBadMime = await request.post('/api/readings/scan', { multipart: { bikeId: bike.id, file: { name: 'f.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') } } })
   if (scanBadMime.status() !== 400) failures.push(`POST /api/readings/scan bad mime → ${scanBadMime.status()} (want 400)`)
 
+  // Password reset endpoints: pass Origin header so better-auth's CSRF check lets validation run -> 400.
+  const authBad: Array<[string, object]> = [
+    ['/api/auth/request-password-reset', { email: 'not-an-email' }],
+    ['/api/auth/request-password-reset', {}],
+    ['/api/auth/reset-password', { newPassword: 'short', token: 'fake' }],
+    ['/api/auth/reset-password', { newPassword: 'longenough1' }],
+    ['/api/auth/reset-password', { newPassword: 'longenough1', token: 'invalid-token' }],
+  ]
+  for (const [url, data] of authBad) {
+    const res = await request.post(url, { headers: { origin: 'http://localhost:3210' }, data })
+    if (res.status() !== 400) failures.push(`POST ${url} ${JSON.stringify(data)} → ${res.status()} (want 400)`)
+  }
+
   expect(failures).toEqual([])
 })

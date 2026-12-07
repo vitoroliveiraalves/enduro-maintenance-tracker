@@ -556,3 +556,17 @@ test('mark done above latest reading prompt', async ({ page }) => {
   await page.getByTestId('md-update-reading-prompt').scrollIntoViewIfNeeded()
   await page.screenshot({ path: 'tests/e2e/__screenshots__/mark-done-above-latest.png' })
 })
+
+test('forgot and reset password screens', async ({ page }) => {
+  await page.goto('/forgot-password')
+  await page.getByLabel('Email').fill('rider@example.com')
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/forgot-password.png' })
+
+  await page.getByRole('button', { name: 'Send reset link' }).click()
+  await page.getByTestId('forgot-sent').waitFor()
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/forgot-password-sent.png' })
+
+  await page.goto('/reset-password?token=demo-token')
+  await page.getByLabel('New password (min. 8 characters)').waitFor()
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/reset-password.png' })
+})

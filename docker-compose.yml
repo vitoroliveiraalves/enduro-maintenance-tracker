@@ -17,5 +17,13 @@ services:
       timeout: 5s
       retries: 10
 
+  maildev:
+    image: maildev/maildev:latest
+    container_name: enduro-maildev
+    restart: unless-stopped
+    ports:
+      - '1081:1080' # web UI
+      - '1026:1025' # SMTP
+
 volumes:
   postgres-data:

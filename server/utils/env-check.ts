@@ -25,5 +25,7 @@ export function checkProductionEnv(env: Record<string, string | undefined>) {
     warnings.push('NUXT_VAPID_SUBJECT should be a real mailto: address (Apple rejects placeholders).')
   }
   if (!env.NUXT_OPENROUTER_API_KEY) warnings.push('NUXT_OPENROUTER_API_KEY not set: invoice lines are typed by hand.')
+  if (!env.SMTP_HOST) warnings.push('SMTP_HOST not set: forgot-password emails are off.')
+  else if (!env.SMTP_FROM) warnings.push('SMTP_FROM not set: forgot-password emails need a sender address.')
   return { errors, warnings }
 }

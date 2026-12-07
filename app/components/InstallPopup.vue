@@ -13,7 +13,7 @@ const KEY = 'enduro:install-popup-snoozed-at'
 const SNOOZE_MS = 14 * 24 * 60 * 60 * 1000
 const DELAY_MS = 1500
 // Not before sign-in, and not over a screen the rider is busy on.
-const HIDDEN = ['/login', '/register', '/invoice']
+const HIDDEN = ['/login', '/register', '/forgot-password', '/reset-password', '/invoice']
 
 const open = ref(false)
 let shown = false

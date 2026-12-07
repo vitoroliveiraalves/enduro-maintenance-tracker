@@ -5,7 +5,7 @@
 const { t } = useI18n()
 const route = useRoute()
 const { invoicesWaiting, uploaded, forgetUploaded } = useOffline()
-const HIDDEN = ['/login', '/register']
+const HIDDEN = ['/login', '/register', '/forgot-password', '/reset-password']
 const visible = computed(() => !HIDDEN.includes(route.path))
 const waitingText = computed(() => t.value.pending.invoicesWaiting(invoicesWaiting.value))
 </script>

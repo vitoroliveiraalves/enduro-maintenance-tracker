@@ -3,7 +3,7 @@ import { tick } from '~/lib/haptics'
 const { t } = useI18n()
 const route = useRoute()
 
-const HIDDEN = ['/login', '/register']
+const HIDDEN = ['/login', '/register', '/forgot-password', '/reset-password']
 const visible = computed(() => !HIDDEN.includes(route.path))
 
 const tabs = computed(() => [

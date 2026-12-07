@@ -7,7 +7,9 @@ const email = ref('')
 const password = ref('')
 const error = ref('')
 const busy = ref(false)
-const deleted = useRoute().query.deleted === '1'
+const route = useRoute()
+const deleted = computed(() => route.query.deleted === '1')
+const reset = computed(() => route.query.reset === '1')
 
 async function submit() {
   error.value = ''
@@ -39,6 +41,7 @@ async function submit() {
       </div>
       <p class="mt-1 text-sm text-muted font-tag uppercase tracking-wider text-xs">{{ t.login.intro }}</p>
       <p v-if="deleted" role="status" class="mt-4 rounded-lg bg-surface p-3 text-sm text-text" data-testid="deleted-notice">{{ t.login.deleted }}</p>
+      <p v-if="reset" role="status" class="mt-4 rounded-lg border-l-2 border-ok bg-surface p-3 text-sm text-text" data-testid="reset-notice">{{ t.login.resetDone }}</p>
 
       <form class="mt-6 space-y-4" @submit.prevent="submit">
         <label class="block">
@@ -51,16 +54,20 @@ async function submit() {
             class="mt-1 w-full rounded-lg border border-white/10 bg-surface px-3 py-3 text-base text-text outline-none focus:border-accent"
           >
         </label>
-        <label class="block">
-          <span class="text-sm text-muted">{{ t.login.password }}</span>
+        <div>
+          <div class="flex items-center justify-between gap-2">
+            <label for="login-password" class="text-sm text-muted">{{ t.login.password }}</label>
+            <NuxtLink to="/forgot-password" class="text-xs text-accent-text underline" data-testid="forgot-link">{{ t.login.forgot }}</NuxtLink>
+          </div>
           <input
+            id="login-password"
             v-model="password"
             type="password"
             autocomplete="current-password"
             required
             class="mt-1 w-full rounded-lg border border-white/10 bg-surface px-3 py-3 text-base text-text outline-none focus:border-accent"
           >
-        </label>
+        </div>
         <p v-if="error" role="alert" class="text-sm text-danger-text">{{ error }}</p>
         <button
           type="submit"

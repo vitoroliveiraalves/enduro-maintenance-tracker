@@ -32,7 +32,8 @@ invoice model; caps `NUXT_VOICE_DAILY_CAP` 60/user/day, `NUXT_VOICE_GLOBAL_DAILY
 without a key the mic is hidden and Settings says voice isn't set up. Audio and transcripts are never stored.
 Invoice reading needs `NUXT_OPENROUTER_API_KEY`; without it the app shows a calm
 notice and riders type the lines. Push reminders need a VAPID key pair
-(`pnpm vapid:generate`).
+(`pnpm vapid:generate`). Forgot-password emails use `SMTP_*` (`docker compose up -d`
+also starts Maildev on SMTP `localhost:1026` and web UI `http://localhost:1081`).
 
 Admin: accounts listed in `NUXT_ADMIN_EMAILS` (comma-separated) get Settings → Admin, a list of
 riders with last login, usage counts and an AI switch per account (on by default; off = no invoice
@@ -66,6 +67,7 @@ First deploy:
 cp .env.example prod.env          # never commit it (git-ignored)
 # set DOMAIN, APP_BIND (`hostname -I`, the LAN IP), APP_PORT if 3020 is taken, POSTGRES_PASSWORD (`openssl rand -hex 32`),
 # BETTER_AUTH_SECRET (`openssl rand -base64 48`), NUXT_VAPID_* (`pnpm vapid:generate`),
+# SMTP_* (optional, for forgot-password emails: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM),
 # NUXT_OPENROUTER_API_KEY (invoices and voice notes; optional NUXT_VOICE_MODEL / NUXT_VOICE_*_CAP). DATABASE_URL and BETTER_AUTH_URL are set by the compose file.
 docker compose -f compose.prod.yml --env-file prod.env up -d --build
 ```

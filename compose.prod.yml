@@ -61,7 +61,7 @@ services:
     # addresses, and Docker-published ports bypass the host firewall).
     ports:
       - '${APP_BIND:?set APP_BIND in prod.env (the LAN IP of this server, e.g. 192.168.1.172)}:${APP_PORT:-3020}:3000'
-    # edge: the way out to OpenRouter (invoice lines) and the Web Push services.
+    # edge: the way out to OpenRouter (invoice lines), Web Push services and SMTP (password reset).
     networks: [internal, edge]
     # Healthcheck (GET /api/health) comes from the image.
 

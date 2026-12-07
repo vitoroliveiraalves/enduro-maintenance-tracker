@@ -9,7 +9,7 @@ const { online, pending, invoicesWaiting, voiceWaiting, flush } = useOffline()
 const voice = useVoice()
 const rec = useRecorder()
 
-const HIDDEN = ['/login', '/register']
+const HIDDEN = ['/login', '/register', '/forgot-password', '/reset-password']
 const visible = computed(() => !HIDDEN.includes(route.path))
 
 rec.onAutoStop((wav) => void finishVoice(wav))

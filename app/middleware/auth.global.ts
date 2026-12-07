@@ -4,7 +4,7 @@ import { sessionForRoute } from '~/offline/session'
 import { requestFlush, warmCacheOnce } from '~/composables/useOffline'
 import { resetVoiceStatus } from '~/composables/useVoice'
 
-const PUBLIC = ['/login', '/register']
+const PUBLIC = ['/login', '/register', '/forgot-password', '/reset-password']
 
 export default defineNuxtRouteMiddleware(async (to) => {
   const isPublic = PUBLIC.includes(to.path)
@@ -25,5 +25,5 @@ export default defineNuxtRouteMiddleware(async (to) => {
     void requestFlush()
   }
   if (!user && !isPublic) return navigateTo('/login')
-  if (user && isPublic) return navigateTo('/')
+  if (user && (to.path === '/login' || to.path === '/register')) return navigateTo('/')
 })

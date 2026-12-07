@@ -38,6 +38,9 @@ export default defineConfig({
       NUXT_VAPID_PUBLIC_KEY: vapid.publicKey,
       NUXT_VAPID_PRIVATE_KEY: vapid.privateKey,
       NUXT_VAPID_SUBJECT: 'mailto:e2e@example.com',
+      // Capture forgot-password emails to a local ndjson file for hermetic e2e tests.
+      SMTP_CAPTURE_FILE: '.output-e2e/mail-capture.ndjson',
+      SMTP_FROM: 'Dirt Garage <no-reply@example.com>',
     },
     reuseExistingServer: false,
     timeout: 60_000,

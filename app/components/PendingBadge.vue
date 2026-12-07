@@ -10,7 +10,7 @@ const route = useRoute()
 const { online, pending, waiting, failed, voiceWaiting, voiceReady, flush, remove, retry } = useOffline()
 const voice = useVoice()
 
-const HIDDEN = ['/login', '/register']
+const HIDDEN = ['/login', '/register', '/forgot-password', '/reset-password']
 const open = ref(false)
 const syncing = ref(false)
 const confirmKey = ref<string | null>(null)
