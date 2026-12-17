@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { errorMessage } from '~/offline/outbox'
 import { serverText } from '~/lib/server-text'
-import type { ManualEntry, ShelfPart, ShoppingList } from '~/lib/shelf'
+import { partPhotoUrl, type ManualEntry, type ShelfPart, type ShoppingList } from '~/lib/shelf'
 const { t } = useI18n()
 
 const { get, mutate } = useApi()
@@ -17,6 +17,7 @@ const parts = ref<ShelfPart[]>([])
 const loaded = ref(false)
 const error = ref('')
 const sheetOpen = ref(false)
+const scanOpen = ref(false)
 const editing = ref<ShelfPart | null>(null)
 const list = ref<ShoppingList>({ auto: [], manual: [] })
 const buyOpen = ref(false)
@@ -101,9 +102,15 @@ function open(p: ShelfPart | null) {
         </p>
       </div>
       <div class="flex items-center gap-3">
-        <button v-if="tab === 'parts'" type="button" class="rounded-xl bg-accent px-4 py-2 font-tag text-xs font-bold uppercase text-on-accent hover:brightness-110 active:scale-95 transition" data-testid="desktop-add-part-btn" @click="open(null)">
-          {{ t.shelf.addPart }}
-        </button>
+        <template v-if="tab === 'parts'">
+          <button type="button" class="flex items-center gap-1.5 rounded-xl border border-text/15 bg-surface px-3.5 py-2 font-tag text-xs font-bold uppercase text-white hover:border-accent active:scale-95 transition" data-testid="desktop-scan-stock-btn" @click="scanOpen = true">
+            <Icon name="camera" :size="16" />
+            <span>{{ t.shelf.scanPhoto }}</span>
+          </button>
+          <button type="button" class="rounded-xl bg-accent px-4 py-2 font-tag text-xs font-bold uppercase text-on-accent hover:brightness-110 active:scale-95 transition" data-testid="desktop-add-part-btn" @click="open(null)">
+            {{ t.shelf.addPart }}
+          </button>
+        </template>
         <button v-else type="button" class="rounded-xl bg-accent px-4 py-2 font-tag text-xs font-bold uppercase text-on-accent hover:brightness-110 active:scale-95 transition" @click="addBuy(null)">
           {{ t.shelf.addToList }}
         </button>
@@ -164,10 +171,15 @@ function open(p: ShelfPart | null) {
             data-testid="part-row"
             @click="open(p)"
           >
-            <span class="min-w-0">
-              <span class="block truncate font-semibold text-white">{{ p.name }}</span>
-              <span class="block truncate text-xs text-muted font-tag">
-                {{ p.bikeName ?? t.shelf.anyBike }}<template v-if="p.pending || p.pendingSync">{{ t.shelf.waiting }}</template>
+            <span class="flex min-w-0 items-center gap-3">
+              <span v-if="p.photos?.length" class="size-11 shrink-0 overflow-hidden rounded-lg border border-text/10 bg-bg">
+                <img :src="partPhotoUrl(p.id, p.photos[0]!.id)" alt="" loading="lazy" class="size-full object-cover" data-testid="part-thumb">
+              </span>
+              <span class="min-w-0">
+                <span class="block truncate font-semibold text-white">{{ p.name }}</span>
+                <span class="block truncate text-xs text-muted font-tag">
+                  {{ p.bikeName ?? t.shelf.anyBike }}<template v-if="p.pending || p.pendingSync">{{ t.shelf.waiting }}</template>
+                </span>
               </span>
             </span>
             <span class="flex shrink-0 items-center gap-2">
@@ -181,7 +193,13 @@ function open(p: ShelfPart | null) {
         {{ parts.length ? t.shelf.noMatch : t.shelf.empty }}
       </p>
 
-      <button type="button" class="lg:hidden mt-5 block w-full rounded-xl bg-accent py-3 text-center font-bold text-on-accent hover:brightness-110 active:scale-95 transition" data-testid="add-part" @click="open(null)">{{ t.shelf.addPart }}</button>
+      <div class="lg:hidden mt-5 grid grid-cols-2 gap-2.5">
+        <button type="button" class="flex items-center justify-center gap-2 rounded-xl border border-text/15 bg-surface py-3 text-center font-bold text-white hover:border-accent active:scale-95 transition" data-testid="scan-stock" @click="scanOpen = true">
+          <Icon name="camera" :size="18" />
+          <span>{{ t.shelf.scanPhoto }}</span>
+        </button>
+        <button type="button" class="block w-full rounded-xl bg-accent py-3 text-center font-bold text-on-accent hover:brightness-110 active:scale-95 transition" data-testid="add-part" @click="open(null)">{{ t.shelf.addPart }}</button>
+      </div>
     </template>
 
     <template v-else>
@@ -229,7 +247,8 @@ function open(p: ShelfPart | null) {
       <button type="button" class="mt-5 block w-full rounded-xl bg-accent py-3 text-center font-bold text-on-accent" data-testid="buy-add" @click="addBuy(null)">{{ t.shelf.addToList }}</button>
     </template>
 
-    <PartSheet v-model:open="sheetOpen" :part="editing" :bikes="store.bikes" @changed="load" />
+    <PartSheet v-model:open="sheetOpen" :part="editing" :bikes="store.bikes" :parts="parts" @changed="load" />
+    <StockScanSheet v-model:open="scanOpen" :bikes="store.bikes" :parts="parts" @changed="load" />
     <ShoppingSheet v-model:open="buyOpen" :entry="buyEditing" :bikes="store.bikes" :parts="parts" @changed="load" />
   </main>
 </template>

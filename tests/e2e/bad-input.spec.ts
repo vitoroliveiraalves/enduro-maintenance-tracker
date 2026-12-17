@@ -263,7 +263,7 @@ test('bad input is a 400/404, never a 500', async ({ request }) => {
   const json = await request.post('/api/voice', { data: {} })
   if (json.status() !== 400) failures.push(`POST /api/voice json → ${json.status()}`)
 
-  // Scan readings: missing file (400), unowned bike (404), invalid file (400)
+  // Scan readings & parts: missing file (400), unowned bike (404), invalid file/mode (400)
   const fakeJpg = { name: 'f.jpg', mimeType: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff]) }
   const scanNoFile = await request.post('/api/readings/scan', { multipart: { bikeId: bike.id } })
   if (scanNoFile.status() !== 400) failures.push(`POST /api/readings/scan no file → ${scanNoFile.status()} (want 400)`)
@@ -271,6 +271,41 @@ test('bad input is a 400/404, never a 500', async ({ request }) => {
   if (scan404.status() !== 404) failures.push(`POST /api/readings/scan 404 → ${scan404.status()} (want 404)`)
   const scanBadMime = await request.post('/api/readings/scan', { multipart: { bikeId: bike.id, file: { name: 'f.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') } } })
   if (scanBadMime.status() !== 400) failures.push(`POST /api/readings/scan bad mime → ${scanBadMime.status()} (want 400)`)
+
+  // Part photos & part scan
+  for (const id of ['nope', '123', `${uuid()}x`, uuid()]) {
+    const g = await request.get(`/api/parts/${id}/photos/${uuid()}`)
+    if (g.status() !== 404) failures.push(`GET /api/parts/${id}/photos/... → ${g.status()} (want 404)`)
+    const g2 = await request.get(`/api/parts/${part.id}/photos/${id}`)
+    if (g2.status() !== 404) failures.push(`GET /api/parts/${part.id}/photos/${id} → ${g2.status()} (want 404)`)
+    const d = await request.delete(`/api/parts/${id}/photos/${uuid()}`)
+    if (d.status() !== 404) failures.push(`DELETE /api/parts/${id}/photos/... → ${d.status()} (want 404)`)
+    const p404 = await request.post(`/api/parts/${id}/photos`, { multipart: { clientId: uuid(), file: fakeJpg } })
+    if (p404.status() !== 404) failures.push(`POST /api/parts/${id}/photos → ${p404.status()} (want 404)`)
+  }
+  for (const id of ['nope', '123', `${uuid()}x`]) {
+    const d2 = await request.delete(`/api/parts/${part.id}/photos/${id}`)
+    if (d2.status() !== 404) failures.push(`DELETE /api/parts/${part.id}/photos/${id} → ${d2.status()} (want 404)`)
+  }
+  const partPhotoJson = await request.post(`/api/parts/${part.id}/photos`, { data: { clientId: uuid() } })
+  if (partPhotoJson.status() !== 400) failures.push(`POST /api/parts/${part.id}/photos json → ${partPhotoJson.status()} (want 400)`)
+  const partPhotoNoFile = await request.post(`/api/parts/${part.id}/photos`, { multipart: { clientId: uuid() } })
+  if (partPhotoNoFile.status() !== 400) failures.push(`POST /api/parts/${part.id}/photos no file → ${partPhotoNoFile.status()} (want 400)`)
+  const partPhotoBadMime = await request.post(`/api/parts/${part.id}/photos`, { multipart: { clientId: uuid(), file: { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') } } })
+  if (partPhotoBadMime.status() !== 400) failures.push(`POST /api/parts/${part.id}/photos bad mime → ${partPhotoBadMime.status()} (want 400)`)
+
+  const partScanJson = await request.post('/api/parts/scan', { data: {} })
+  if (partScanJson.status() !== 400) failures.push(`POST /api/parts/scan json → ${partScanJson.status()} (want 400)`)
+  const partScanNoFile = await request.post('/api/parts/scan', { multipart: { mode: 'multi' } })
+  if (partScanNoFile.status() !== 400) failures.push(`POST /api/parts/scan no file → ${partScanNoFile.status()} (want 400)`)
+  const partScanBadMode = await request.post('/api/parts/scan', { multipart: { mode: 'weird', files: fakeJpg } })
+  if (partScanBadMode.status() !== 400) failures.push(`POST /api/parts/scan bad mode → ${partScanBadMode.status()} (want 400)`)
+  const partScanBadBike = await request.post('/api/parts/scan', { multipart: { bikeId: 'nope', files: fakeJpg } })
+  if (partScanBadBike.status() !== 400) failures.push(`POST /api/parts/scan bad bikeId → ${partScanBadBike.status()} (want 400)`)
+  const partScan404Bike = await request.post('/api/parts/scan', { multipart: { bikeId: uuid(), files: fakeJpg } })
+  if (partScan404Bike.status() !== 404) failures.push(`POST /api/parts/scan unowned bikeId → ${partScan404Bike.status()} (want 404)`)
+  const partScanBadMime = await request.post('/api/parts/scan', { multipart: { files: { name: 'f.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') } } })
+  if (partScanBadMime.status() !== 400) failures.push(`POST /api/parts/scan bad mime → ${partScanBadMime.status()} (want 400)`)
 
   // Password reset endpoints: pass Origin header so better-auth's CSRF check lets validation run -> 400.
   const authBad: Array<[string, object]> = [

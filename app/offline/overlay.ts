@@ -201,6 +201,7 @@ export function overlay<T>(url: string, data: T, rows: OutboxRow[]): T {
         bikeId: str(r.body.bikeId),
         bikeName: r.meta?.bikeName ?? null,
         itemIds: Array.isArray(r.body.itemIds) ? r.body.itemIds : [],
+        photos: [],
         pending: true,
       }))
     return [...out, ...add].sort((a, b) => String(a.name).localeCompare(String(b.name), 'pt')) as T

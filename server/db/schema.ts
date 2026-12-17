@@ -478,6 +478,23 @@ export const parts = pgTable(
   (t) => [unique('parts_user_client_uq').on(t.userId, t.clientId), index('parts_user_idx').on(t.userId)],
 )
 
+export const partPhotos = pgTable(
+  'part_photos',
+  {
+    id: id(),
+    partId: uuid('part_id')
+      .notNull()
+      .references(() => parts.id, { onDelete: 'cascade' }),
+    userId: userRef(),
+    clientId: clientId(),
+    mime: text('mime').notNull(),
+    bytes: bytea('bytes').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [unique('part_photos_user_client_uq').on(t.userId, t.clientId), index('part_photos_part_idx').on(t.partId)],
+)
+
 /** Which maintenance items a part fits. */
 export const partItems = pgTable(
   'part_items',
@@ -552,6 +569,7 @@ export const apiTokens = pgTable(
 
 export type ApiToken = typeof apiTokens.$inferSelect
 export type Part = typeof parts.$inferSelect
+export type PartPhoto = typeof partPhotos.$inferSelect
 export type PartMovement = typeof partMovements.$inferSelect
 export type ShoppingEntry = typeof shoppingEntries.$inferSelect
 

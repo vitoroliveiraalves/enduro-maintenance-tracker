@@ -570,3 +570,36 @@ test('forgot and reset password screens', async ({ page }) => {
   await page.getByLabel('New password (min. 8 characters)').waitFor()
   await page.screenshot({ path: 'tests/e2e/__screenshots__/reset-password.png' })
 })
+
+test('shelf photos and stock scan', async ({ page }) => {
+  await signUpFresh(page)
+  const bike = (await (await page.request.post('/api/bikes', { data: bikeBody("KTM 300 EXC '23", [{ name: 'Air filter clean', everyHoursTenths: 50 }]) })).json()) as { id: string }
+  const filter = (await (await page.request.post('/api/parts', {
+    data: { clientId: crypto.randomUUID(), name: 'Twin Air Filter', qtyHundredths: 200, minHundredths: 100, bikeId: bike.id, startClientId: crypto.randomUUID() },
+  })).json()) as { id: string }
+  await page.request.post(`/api/parts/${filter.id}/photos`, {
+    multipart: { clientId: crypto.randomUUID(), file: { name: 'filter.jpg', mimeType: 'image/jpeg', buffer: readFileSync('tests/e2e/fixtures/receipt-rc.jpg') } },
+  })
+  const oil = (await (await page.request.post('/api/parts', {
+    data: { clientId: crypto.randomUUID(), name: 'Motorex Cross Power 2T', qtyHundredths: 150, unit: 'L', startClientId: crypto.randomUUID() },
+  })).json()) as { id: string }
+  await page.request.post(`/api/parts/${oil.id}/photos`, {
+    multipart: { clientId: crypto.randomUUID(), file: { name: 'oil.jpg', mimeType: 'image/jpeg', buffer: readFileSync('tests/e2e/fixtures/invoice-garage.jpg') } },
+  })
+
+  await page.goto('/shelf')
+  await page.getByTestId('part-thumb').nth(1).evaluate((i: HTMLImageElement) => i.decode())
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/shelf-photos.png' })
+
+  await page.getByTestId('part-row').filter({ hasText: 'Twin Air Filter' }).click()
+  await page.getByTestId('part-photo').locator('img').evaluate((i: HTMLImageElement) => i.decode())
+  await page.getByTestId('part-photo').scrollIntoViewIfNeeded()
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/part-sheet-photos.png' })
+  await page.getByTestId('sheet-close').click()
+
+  await page.getByTestId('scan-stock').click()
+  await page.getByTestId('scan-file-input').setInputFiles(['tests/e2e/fixtures/receipt-rc.jpg', 'tests/e2e/fixtures/invoice-garage.jpg'])
+  await page.getByTestId('scan-submit').click()
+  await page.getByTestId('scan-card').nth(1).waitFor()
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/stock-scan-review.png' })
+})

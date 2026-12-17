@@ -1,19 +1,24 @@
 <script setup lang="ts">
-import { itemLabel } from '~/lib/server-text'
-import { errorMessage } from '~/offline/outbox'
+import { downscaleImage } from '~/lib/image-downscale'
 import { parseCents, parseDecimal } from '~/lib/parse-number'
-import type { ShelfPart } from '~/lib/shelf'
+import { itemLabel } from '~/lib/server-text'
+import { partPhotoUrl, type PartScanResult, type ShelfPart } from '~/lib/shelf'
+import { errorMessage } from '~/offline/outbox'
 const { t } = useI18n()
 
 type History = { id: string; kind: string; qtyHundredths: number; at: string; note: string | null; unitCents: number | null; garageName: string | null }
 type BikeItems = { id: string; name: string }
+type NewPhoto = { key: number; clientId: string; blob: Blob; url: string }
 
-const props = defineProps<{ part: ShelfPart | null; bikes: Array<{ id: string; name: string }> }>()
+const MAX_PHOTOS = 6
+
+const props = defineProps<{ part: ShelfPart | null; bikes: Array<{ id: string; name: string }>; parts?: ShelfPart[] }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ changed: [] }>()
 const { get, mutate } = useApi()
 const { qty: fmtQty, money, date } = useFormatters()
 const toast = useToast()
+const online = useOnline()
 
 const name = ref('')
 // 'pcs' is the stored word for pieces; the field shows it in the rider's language.
@@ -27,18 +32,36 @@ const itemIds = ref<string[]>([])
 const count = ref(0)
 const history = ref<History[]>([])
 const choices = ref<Array<{ id: string; name: string; bike: string }>>([])
+const keptPhotos = ref<Array<{ id: string }>>([])
+const newPhotos = ref<NewPhoto[]>([])
+const viewingPhoto = ref<string | null>(null)
+const scanning = ref(false)
+const scanMatchName = ref('')
 const error = ref('')
 const busy = ref(false)
 const confirmDelete = ref(false)
 const restockOpen = ref(false)
 const restockQtyText = ref('1')
 const restockCostText = ref('')
+const photoPicker = ref<HTMLInputElement | null>(null)
+const scanPicker = ref<HTMLInputElement | null>(null)
+
+let seq = 0
+let clientId = crypto.randomUUID()
+let startClientId = crypto.randomUUID()
+let createdId: string | null = null
 
 const minHundredths = computed(() => props.part?.minHundredths ?? null)
 const isNew = computed(() => !props.part)
+const photoCount = computed(() => keptPhotos.value.length + newPhotos.value.length)
 const hundredths = (text: string) => {
   const n = parseDecimal(text.trim())
   return n === null ? null : Math.round(n * 100)
+}
+
+function dropNewPhotos() {
+  for (const p of newPhotos.value) URL.revokeObjectURL(p.url)
+  newPhotos.value = []
 }
 
 async function loadChoices() {
@@ -62,7 +85,12 @@ watch(bikeId, async () => {
 })
 
 watch(open, async (v) => {
-  if (!v) return
+  if (!v) {
+    viewingPhoto.value = null
+    dropNewPhotos()
+    return
+  }
+  dropNewPhotos()
   const p = props.part
   error.value = ''
   confirmDelete.value = false
@@ -70,6 +98,12 @@ watch(open, async (v) => {
   restockQtyText.value = '1'
   restockCostText.value = ''
   history.value = []
+  viewingPhoto.value = null
+  scanning.value = false
+  scanMatchName.value = ''
+  clientId = crypto.randomUUID()
+  startClientId = crypto.randomUUID()
+  createdId = null
   name.value = p?.name ?? ''
   unit.value = !p || p.unit === 'pcs' ? pcsWord() : p.unit
   startText.value = ''
@@ -77,10 +111,13 @@ watch(open, async (v) => {
   notes.value = p?.notes ?? ''
   bikeId.value = p?.bikeId ?? ''
   itemIds.value = [...(p?.itemIds ?? [])]
+  keptPhotos.value = [...(p?.photos ?? [])]
   count.value = p?.qtyHundredths ?? 0
   void loadChoices()
   void loadHistory()
 })
+
+onBeforeUnmount(dropNewPhotos)
 
 async function loadHistory() {
   if (!props.part) return
@@ -94,6 +131,77 @@ async function loadHistory() {
 const multiBike = computed(() => !bikeId.value && new Set(choices.value.map((c) => c.bike)).size > 1)
 function toggle(id: string) {
   itemIds.value = itemIds.value.includes(id) ? itemIds.value.filter((x) => x !== id) : [...itemIds.value, id]
+}
+
+async function onPhotoPick(e: Event) {
+  const input = e.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  error.value = ''
+  for (const f of files) {
+    if (photoCount.value >= MAX_PHOTOS) {
+      error.value = t.value.partSheet.maxPhotos(MAX_PHOTOS)
+      break
+    }
+    try {
+      const blob = await downscaleImage(f, 1600, 0.85)
+      newPhotos.value.push({ key: ++seq, clientId: crypto.randomUUID(), blob, url: URL.createObjectURL(blob) })
+    } catch {
+      error.value = t.value.partSheet.badPhoto
+    }
+  }
+}
+
+function removeNewPhoto(key: number) {
+  const p = newPhotos.value.find((x) => x.key === key)
+  if (p) URL.revokeObjectURL(p.url)
+  newPhotos.value = newPhotos.value.filter((x) => x.key !== key)
+}
+
+async function onScanPick(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || scanning.value || busy.value) return
+  scanning.value = true
+  error.value = ''
+  scanMatchName.value = ''
+  let blob: Blob
+  try {
+    blob = await downscaleImage(file, 1600, 0.85)
+  } catch {
+    error.value = t.value.partSheet.badPhoto
+    scanning.value = false
+    return
+  }
+  if (photoCount.value < MAX_PHOTOS) {
+    newPhotos.value.push({ key: ++seq, clientId: crypto.randomUUID(), blob, url: URL.createObjectURL(blob) })
+  }
+  try {
+    const form = new FormData()
+    form.append('mode', 'single')
+    if (bikeId.value) form.append('bikeId', bikeId.value)
+    form.append('files', blob, 'part.jpg')
+    const res = await mutate<PartScanResult>('/api/parts/scan', form)
+    const item = res.items[0]
+    if (!res.readable || !item) {
+      error.value = t.value.partSheet.scanUnreadable
+      return
+    }
+    name.value = item.name
+    startText.value = String(item.qtyHundredths / 100)
+    unit.value = item.unit === 'pcs' ? pcsWord() : item.unit
+    if (item.notes) notes.value = item.notes
+    if (!bikeId.value && item.bikeId) bikeId.value = item.bikeId
+    if (item.matchedPartId) {
+      const matched = props.parts?.find((p) => p.id === item.matchedPartId)
+      if (matched) scanMatchName.value = matched.name
+    }
+  } catch (err) {
+    error.value = errorMessage(err, t.value.partSheet.scanFailed, true)
+  } finally {
+    scanning.value = false
+  }
 }
 
 async function move(delta: number) {
@@ -164,14 +272,52 @@ async function save() {
     if (s === null || s < 0) return void (error.value = t.value.partSheet.startNumber)
     start = s
   }
+  const removed = (props.part?.photos ?? []).filter((p) => !keptPhotos.value.some((k) => k.id === p.id))
+  const hasPhotoChanges = removed.length > 0 || newPhotos.value.length > 0
+  if (hasPhotoChanges && !online.value) {
+    error.value = t.value.errors.offline
+    return
+  }
+
   busy.value = true
   try {
     const common = { name: n, unit: u, minHundredths: min, notes: notes.value.trim() || null, bikeId: bikeId.value || null, itemIds: itemIds.value }
-    const res = props.part
-      ? await mutate(`/api/parts/${props.part.id}`, common, { method: 'PATCH', queue: true })
-      : await mutate('/api/parts', { ...common, ...(start > 0 ? { qtyHundredths: start, startClientId: crypto.randomUUID() } : {}) }, { queue: true })
+    const existingId = props.part?.id ?? createdId
+    if (!hasPhotoChanges && !existingId) {
+      const res = await mutate('/api/parts', { ...common, ...(start > 0 ? { qtyHundredths: start, startClientId } : {}) }, { queue: true })
+      open.value = false
+      toast.show(isQueued(res) ? t.value.partSheet.savedHere(n) : t.value.partSheet.saved(n))
+      emit('changed')
+      return
+    }
+    if (!hasPhotoChanges && existingId && props.part) {
+      const res = await mutate(`/api/parts/${existingId}`, common, { method: 'PATCH', queue: true })
+      open.value = false
+      toast.show(isQueued(res) ? t.value.partSheet.savedHere(n) : t.value.partSheet.saved(n))
+      emit('changed')
+      return
+    }
+
+    const saved = existingId
+      ? await mutate<ShelfPart>(`/api/parts/${existingId}`, common, { method: 'PATCH' })
+      : await mutate<ShelfPart>('/api/parts', { clientId, ...common, ...(start > 0 ? { qtyHundredths: start, startClientId } : {}) })
+    createdId = saved.id
+
+    for (const p of removed) {
+      await mutate(`/api/parts/${saved.id}/photos/${p.id}`, {}, { method: 'DELETE' })
+    }
+    while (newPhotos.value.length) {
+      const p = newPhotos.value[0]!
+      const form = new FormData()
+      form.append('clientId', p.clientId)
+      form.append('file', p.blob, 'photo.jpg')
+      await mutate(`/api/parts/${saved.id}/photos`, form)
+      URL.revokeObjectURL(p.url)
+      newPhotos.value.shift()
+    }
+
     open.value = false
-    toast.show(isQueued(res) ? t.value.partSheet.savedHere(n) : t.value.partSheet.saved(n))
+    toast.show(t.value.partSheet.saved(n))
     emit('changed')
   } catch (e) {
     error.value = errorMessage(e, t.value.partSheet.failed)
@@ -209,6 +355,34 @@ const lbl = 'block text-[11px] uppercase tracking-wider text-muted'
 <template>
   <Sheet v-model:open="open" :title="isNew ? t.partSheet.add : t.partSheet.part" testid="part-sheet">
     <form @submit.prevent="save" @input="error = ''">
+      <div v-if="isNew" class="mb-3">
+        <button
+          type="button"
+          :disabled="scanning || busy"
+          class="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-accent/50 bg-accent/10 px-3 py-2.5 text-sm font-semibold text-accent-text hover:border-accent disabled:opacity-60"
+          data-testid="part-scan-btn"
+          @click="scanPicker?.click()"
+        >
+          <span v-if="scanning" class="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+          <Icon v-else name="camera" :size="18" />
+          <span>{{ scanning ? t.partSheet.scanning : t.partSheet.scanFromPhoto }}</span>
+        </button>
+        <input
+          ref="scanPicker"
+          type="file"
+          accept="image/jpeg,image/png,image/*"
+          capture="environment"
+          class="sr-only"
+          tabindex="-1"
+          aria-hidden="true"
+          data-testid="part-scan-input"
+          @change="onScanPick"
+        >
+        <p v-if="scanMatchName" class="mt-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text" data-testid="part-scan-match-hint">
+          {{ t.partSheet.scanMatchedHint(scanMatchName) }}
+        </p>
+      </div>
+
       <label :class="lbl">
         {{ t.partSheet.name }}
         <input v-model="name" maxlength="80" autocomplete="off" data-testid="part-name" :class="field">
@@ -322,8 +496,62 @@ const lbl = 'block text-[11px] uppercase tracking-wider text-muted'
         <textarea v-model="notes" rows="2" maxlength="500" data-testid="part-notes" :class="field" />
       </label>
 
+      <div class="mt-4">
+        <p :class="lbl">{{ t.partSheet.photos }} <span class="normal-case tracking-normal">{{ t.partSheet.upTo(MAX_PHOTOS) }}</span></p>
+        <div class="mt-2 grid grid-cols-3 gap-2">
+          <div v-for="p in keptPhotos" :key="p.id" class="relative aspect-square overflow-hidden rounded-xl bg-bg" data-testid="part-photo">
+            <button type="button" class="size-full" :aria-label="t.partSheet.openPhoto" @click="viewingPhoto = partPhotoUrl(props.part!.id, p.id)">
+              <img :src="partPhotoUrl(props.part!.id, p.id)" alt="" class="size-full object-cover">
+            </button>
+            <button
+              type="button"
+              class="absolute right-1 top-1 flex size-8 items-center justify-center rounded-full bg-black/70 text-lg font-bold leading-none text-white"
+              :aria-label="t.partSheet.removePhoto"
+              data-testid="part-photo-remove"
+              @click="keptPhotos = keptPhotos.filter((x) => x.id !== p.id)"
+            >
+              ×
+            </button>
+          </div>
+          <div v-for="p in newPhotos" :key="p.key" class="relative aspect-square overflow-hidden rounded-xl bg-bg" data-testid="part-photo-new">
+            <button type="button" class="size-full" :aria-label="t.partSheet.openPhoto" @click="viewingPhoto = p.url">
+              <img :src="p.url" alt="" class="size-full object-cover">
+            </button>
+            <button
+              type="button"
+              class="absolute right-1 top-1 flex size-8 items-center justify-center rounded-full bg-black/70 text-lg font-bold leading-none text-white"
+              :aria-label="t.partSheet.removePhoto"
+              data-testid="part-photo-new-remove"
+              @click="removeNewPhoto(p.key)"
+            >
+              ×
+            </button>
+          </div>
+          <button
+            v-if="photoCount < MAX_PHOTOS"
+            type="button"
+            class="flex aspect-square flex-col items-center justify-center rounded-xl border border-dashed border-white/20 text-sm text-muted hover:border-accent hover:text-text"
+            data-testid="part-add-photo"
+            @click="photoPicker?.click()"
+          >
+            <span class="text-2xl leading-none">+</span>{{ t.partSheet.photo }}
+          </button>
+        </div>
+        <input
+          ref="photoPicker"
+          type="file"
+          accept="image/jpeg,image/png,image/*"
+          multiple
+          class="sr-only"
+          tabindex="-1"
+          aria-hidden="true"
+          data-testid="part-photo-input"
+          @change="onPhotoPick"
+        >
+      </div>
+
       <p v-if="error" role="alert" class="mt-3 text-sm text-danger-text" data-testid="part-error">{{ error }}</p>
-      <button v-if="!restockOpen" type="submit" :disabled="busy" class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60" data-testid="part-save">{{ t.common.save }}</button>
+      <button v-if="!restockOpen" type="submit" :disabled="busy" class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60" data-testid="part-save">{{ busy ? t.common.saving : t.common.save }}</button>
     </form>
 
     <section v-if="!isNew" class="mt-5">
@@ -342,7 +570,7 @@ const lbl = 'block text-[11px] uppercase tracking-wider text-muted'
       <div class="mt-5">
         <button v-if="!confirmDelete" type="button" class="min-h-11 w-full rounded-xl border border-danger/40 text-sm font-semibold text-danger-text" data-testid="part-delete" @click="confirmDelete = true">{{ t.partSheet.deletePart }}</button>
         <div v-else class="rounded-xl bg-bg p-3" data-testid="part-delete-confirm">
-          <p class="text-sm text-white">{{ t.partSheet.deleteAsk(props.part?.name ?? '') }}</p>
+          <p class="text-sm text-white">{{ keptPhotos.length ? t.partSheet.deleteAskPhotos(props.part?.name ?? '') : t.partSheet.deleteAsk(props.part?.name ?? '') }}</p>
           <div class="mt-2.5 grid grid-cols-2 gap-2">
             <button type="button" class="min-h-11 rounded-lg border border-white/15 text-sm" @click="confirmDelete = false">{{ t.partSheet.keepIt }}</button>
             <button type="button" :disabled="busy" class="min-h-11 rounded-lg bg-danger text-sm font-bold text-on-danger disabled:opacity-60" data-testid="part-delete-yes" @click="remove">{{ t.common.delete }}</button>
@@ -350,5 +578,19 @@ const lbl = 'block text-[11px] uppercase tracking-wider text-muted'
         </div>
       </div>
     </section>
+
+    <Teleport to="body">
+      <div
+        v-if="viewingPhoto"
+        class="fixed inset-0 z-[60] flex items-center justify-center bg-black/90 p-2"
+        role="dialog"
+        :aria-label="t.partSheet.photo"
+        data-testid="part-photo-viewer"
+        @click="viewingPhoto = null"
+      >
+        <img :src="viewingPhoto" alt="" class="max-h-full max-w-full object-contain">
+        <button type="button" class="absolute right-2 top-[calc(0.5rem+env(safe-area-inset-top))] size-11 rounded-full bg-black/60 text-2xl text-white" :aria-label="t.partSheet.closePhoto" @click.stop="viewingPhoto = null">×</button>
+      </div>
+    </Teleport>
   </Sheet>
 </template>

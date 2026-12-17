@@ -1,11 +1,15 @@
-import { and, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm'
 import { createError } from 'h3'
 import { db } from '../db/client'
-import { bikes, categories, expenses, maintenanceItems, partItems, partMovements, parts, services, shoppingEntries } from '../db/schema'
+import { bikes, categories, expenses, maintenanceItems, partItems, partMovements, partPhotos, parts, services, shoppingEntries } from '../db/schema'
 import type { MovementKind, Part } from '../db/schema'
 import type { Tx } from './expenses'
 import { isObj, str } from './bikes'
+import { magicOk, MAX_FILE_BYTES } from './upload-guard'
 import { bad, int, isInt, isUuid, uuid } from './validate'
+
+export const MAX_PART_PHOTOS = 6
+const PHOTO_MIMES = ['image/jpeg', 'image/png']
 
 /** ±10 000 units, in hundredths. */
 const MAX_QTY = 1_000_000
@@ -89,6 +93,7 @@ export interface PartRow {
   bikeId: string | null
   bikeName: string | null
   itemIds: string[]
+  photos: Array<{ id: string }>
 }
 
 export interface PartHistoryRow {
@@ -277,9 +282,17 @@ export async function listPartRows(userId: string, partId?: string): Promise<Par
     .from(parts)
     .leftJoin(bikes, eq(parts.bikeId, bikes.id))
     .where(and(eq(parts.userId, userId), partId ? eq(parts.id, partId) : undefined))
-  const links = rows.length
-    ? await db.select().from(partItems).where(inArray(partItems.partId, rows.map((r) => r.p.id)))
-    : []
+  const partIds = rows.map((r) => r.p.id)
+  const [links, photos] = partIds.length
+    ? await Promise.all([
+        db.select().from(partItems).where(inArray(partItems.partId, partIds)),
+        db
+          .select({ id: partPhotos.id, partId: partPhotos.partId })
+          .from(partPhotos)
+          .where(and(inArray(partPhotos.partId, partIds), eq(partPhotos.userId, userId)))
+          .orderBy(asc(partPhotos.createdAt), asc(partPhotos.id)),
+      ])
+    : [[], []]
   return rows
     .map(({ p, bikeName }) => ({
       id: p.id,
@@ -291,6 +304,7 @@ export async function listPartRows(userId: string, partId?: string): Promise<Par
       bikeId: p.bikeId,
       bikeName,
       itemIds: links.filter((l) => l.partId === p.id).map((l) => l.itemId),
+      photos: photos.filter((ph) => ph.partId === p.id).map((ph) => ({ id: ph.id })),
     }))
     .sort((a, b) => a.name.localeCompare(b.name, 'pt'))
 }
@@ -299,6 +313,46 @@ export async function partRow(userId: string, partId: string): Promise<PartRow> 
   const [row] = await listPartRows(userId, partId)
   if (!row) throw notFound()
   return row
+}
+
+/** One photo (already downscaled to JPEG by the client). Upserts on (userId, clientId). */
+export async function addPartPhoto(part: Part, file: { clientId: unknown; mime: string | undefined; data: Buffer }) {
+  const clientId = uuid(file.clientId)
+  const [existing] = await db
+    .select({ id: partPhotos.id })
+    .from(partPhotos)
+    .where(and(eq(partPhotos.userId, part.userId), eq(partPhotos.clientId, clientId)))
+  if (existing) return existing
+  const mime = file.mime ?? ''
+  if (!PHOTO_MIMES.includes(mime) || !magicOk(mime, file.data)) throw bad('The file is not a valid JPEG or PNG photo.')
+  if (file.data.length > MAX_FILE_BYTES) throw createError({ statusCode: 413, statusMessage: 'Photo too large (10 MB max).' })
+  const [{ n } = { n: 0 }] = await db
+    .select({ n: count() })
+    .from(partPhotos)
+    .where(and(eq(partPhotos.partId, part.id), eq(partPhotos.userId, part.userId)))
+  if (n >= MAX_PART_PHOTOS) throw bad(`At most ${MAX_PART_PHOTOS} photos per part.`)
+  await db
+    .insert(partPhotos)
+    .values({ partId: part.id, userId: part.userId, clientId, mime, bytes: file.data })
+    .onConflictDoNothing({ target: [partPhotos.userId, partPhotos.clientId] })
+  const [row] = await db
+    .select({ id: partPhotos.id })
+    .from(partPhotos)
+    .where(and(eq(partPhotos.userId, part.userId), eq(partPhotos.clientId, clientId)))
+  return row!
+}
+
+export async function partPhoto(part: Part, photoId: string) {
+  const [row] = await db
+    .select({ mime: partPhotos.mime, bytes: partPhotos.bytes })
+    .from(partPhotos)
+    .where(and(eq(partPhotos.id, photoId), eq(partPhotos.partId, part.id), eq(partPhotos.userId, part.userId)))
+  return row ?? null
+}
+
+export async function deletePartPhoto(part: Part, photoId: string) {
+  await db.delete(partPhotos).where(and(eq(partPhotos.id, photoId), eq(partPhotos.partId, part.id), eq(partPhotos.userId, part.userId)))
+  return { ok: true }
 }
 
 /** Movements of one part, newest first. `unitCents` = the linked expense's amount per unit, for 'bought'. */
