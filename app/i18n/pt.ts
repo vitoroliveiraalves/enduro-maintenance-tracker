@@ -1263,6 +1263,7 @@ export const pt: Messages = {
     readFailed: 'Não foi possível começar a leitura. Tente de novo.',
     pickBike: 'Escolha um veículo.',
     bikeFailed: 'Não foi possível carregar o veículo. Tente de novo.',
+    bikeItemsFailed: 'Não foi possível carregar os itens deste veículo. Pode guardar assim que carregarem.',
     oneLine: 'Junte pelo menos uma linha.',
     lineDesc: (n) => `Linha ${n}: junte uma descrição.`,
     lineAmount: (n) => `Linha ${n}: indique o valor, por exemplo 24,90.`,

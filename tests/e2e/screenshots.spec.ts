@@ -603,3 +603,18 @@ test('shelf photos and stock scan', async ({ page }) => {
   await page.getByTestId('scan-card').nth(1).waitFor()
   await page.screenshot({ path: 'tests/e2e/__screenshots__/stock-scan-review.png' })
 })
+
+test('invoice review when the bike fails to load', async ({ page }) => {
+  await signUpFresh(page)
+  const bike = await page.request.post('/api/bikes', { data: bikeBody("KTM 300 EXC '23", [{ name: 'Wheel bearings', everyHoursTenths: 500 }]) })
+  if (!bike.ok()) throw new Error('seed failed')
+  const { id } = (await bike.json()) as { id: string }
+  await page.route(`**/api/bikes/${id}`, (route) => route.fulfill({ status: 404, body: '{}' }))
+  await page.goto('/invoice')
+  await page.getByTestId('file-input').setInputFiles('tests/e2e/fixtures/invoice-garage.jpg')
+  await page.waitForURL(/\/invoice\/[0-9a-f-]{36}/, { timeout: 30_000 })
+  await page.getByTestId('inv-line').nth(2).waitFor({ timeout: 15_000 })
+  await page.getByTestId('bike-failed').waitFor()
+  await page.getByTestId('confirm').scrollIntoViewIfNeeded()
+  await page.screenshot({ path: 'tests/e2e/__screenshots__/invoice-bike-failed.png' })
+})

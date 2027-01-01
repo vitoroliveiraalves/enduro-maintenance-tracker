@@ -121,6 +121,9 @@ const askDelete = ref(false)
 let keepItemsOf = '' // the bike whose saved item links (and meters) its next load keeps
 /** The picked bike's items and readings are on their way: until then the lines still point at the last bike's. */
 const bikeLoading = ref(false)
+/** The picked bike didn't load: its items are unknown, not none, so Save waits for a retry. */
+const bikeFailed = ref(false)
+const bikeReady = computed(() => !bikeLoading.value && !bikeFailed.value)
 let bikeLoad = 0 // only the latest load counts; a late answer for another bike is dropped
 let confirmClientId = crypto.randomUUID()
 let readingClientId = crypto.randomUUID()
@@ -208,6 +211,7 @@ async function loadBike() {
   if (!bikeId.value) return
   const turn = ++bikeLoad
   bikeLoading.value = true
+  bikeFailed.value = false
   let failed: unknown = null
   const [detail, rd] = await Promise.all([
     get<{ items: Item[] }>(`/api/bikes/${bikeId.value}`).catch((e: unknown) => {
@@ -227,7 +231,10 @@ async function loadBike() {
     error.value = errorMessage(failed, t.value.review.bikeFailed, true)
     return
   }
-  if (keepItemsOf === bikeId.value) {
+  if (failed) {
+    // The lines still point at the last bike's items; the retry matches them again.
+    bikeFailed.value = true
+  } else if (keepItemsOf === bikeId.value) {
     keepItemsOf = ''
     for (const l of lines.value) l.itemIds = l.itemIds.filter((x) => items.value.some((i) => i.id === x))
   } else {
@@ -435,7 +442,7 @@ async function retryRead() {
 }
 
 async function confirm(accept?: 'totals' | 'reading' | 'updateReading') {
-  if (busy.value || bikeLoading.value) return
+  if (busy.value || !bikeReady.value) return
   error.value = ''
   if (!accept) {
     mismatch.value = null
@@ -799,7 +806,7 @@ async function discard() {
                   </div>
                   <div v-if="!l.shelf" class="mt-2.5 flex flex-wrap gap-1.5" data-testid="line-items">
                     <button
-                      v-for="itemId in l.itemIds"
+                      v-for="itemId in l.itemIds.filter((x) => itemName(x))"
                       :key="itemId"
                       type="button"
                       class="rounded-full bg-accent/20 px-2.5 py-1 text-sm text-accent-text"
@@ -852,12 +859,12 @@ async function discard() {
 
             <div v-if="mismatch !== null" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="totals-mismatch">
               <p class="text-warn-text">{{ t.review.mismatch(money(Math.abs(mismatch)), mismatch < 0) }}</p>
-              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy || bikeLoading" data-testid="force-save" @click="confirm('totals')">{{ t.review.saveAnyway }}</button>
+              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy || !bikeReady" data-testid="force-save" @click="confirm('totals')">{{ t.review.saveAnyway }}</button>
             </div>
             <div v-if="readingWarn" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="above-reading">
               <p class="text-warn-text">{{ readingWarn }}</p>
               <p class="mt-1 text-muted">{{ t.review.aboveReading }}</p>
-              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy || bikeLoading" data-testid="force-reading" @click="confirm('reading')">{{ t.review.saveAnyway }}</button>
+              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy || !bikeReady" data-testid="force-reading" @click="confirm('reading')">{{ t.review.saveAnyway }}</button>
             </div>
             <div v-if="latestPrompt && latestDisplay" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="above-latest-reading">
               <p class="font-semibold text-warn-text">{{ t.markDone.aboveLatestTitle(latestDisplay.entered, latestDisplay.current) }}</p>
@@ -869,7 +876,7 @@ async function discard() {
                 <button
                   type="button"
                   class="min-h-11 flex-1 rounded-lg bg-accent px-3 py-2 font-bold text-on-accent active:scale-95 disabled:opacity-60"
-                  :disabled="busy || bikeLoading"
+                  :disabled="busy || !bikeReady"
                   data-testid="confirm-update-reading"
                   @click="confirm('updateReading')"
                 >
@@ -886,12 +893,16 @@ async function discard() {
                 </button>
               </div>
             </div>
+            <div v-if="bikeFailed" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="bike-failed">
+              <p class="text-warn-text">{{ t.review.bikeItemsFailed }}</p>
+              <button type="button" class="mt-2 min-h-11 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" data-testid="bike-retry" @click="loadBike()">{{ t.common.tryAgain }}</button>
+            </div>
             <p v-if="error" role="alert" class="mt-3 text-sm text-danger-text" data-testid="inv-error">{{ error }}</p>
 
             <button
               type="button"
               class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60 active:scale-95 transition-transform"
-              :disabled="busy || bikeLoading || !bikes.length"
+              :disabled="busy || !bikeReady || !bikes.length"
               data-testid="confirm"
               @click="confirm()"
             >

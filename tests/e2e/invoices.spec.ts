@@ -174,3 +174,31 @@ test('Change closes with a reason when the bike cannot load, and works on the ne
   await expect(other.getByTestId('confirm')).toBeEnabled()
   await context.close()
 })
+
+test('a bike picked in Change that cannot load holds Save until it does, so its service is not lost', async ({ page }) => {
+  const { ktm, docUrl, lines } = await reviewWithTwoBikes(page)
+  await page.getByTestId('inv-bike').selectOption({ label: 'Second bike' })
+  await expect(lines.nth(2).getByTestId('item-chip')).toHaveCount(0)
+  await page.getByTestId('confirm').click()
+  await page.waitForURL(/\/bikes\//)
+
+  await page.goto(docUrl)
+  await page.getByTestId('change').click()
+  await expect(page.getByTestId('confirm')).toBeEnabled()
+  const url = `**/api/bikes/${ktm}`
+  await page.route(url, (route) => route.fulfill({ status: 404, body: '{}' })) // never falls back to the synced copy
+  const failed = page.waitForResponse(url)
+  await page.getByTestId('inv-bike').selectOption({ label: 'Invoice KTM' })
+  await (await failed).finished()
+  await expect(page.getByTestId('bike-failed')).toBeVisible()
+  await expect(page.getByTestId('confirm')).toBeDisabled()
+
+  await page.unroute(url)
+  await page.getByTestId('bike-retry').click()
+  await expect(page.getByTestId('bike-failed')).toHaveCount(0)
+  await expect(lines.nth(2).getByTestId('item-chip')).toHaveText(['Wheel bearings ×'])
+  await page.getByTestId('confirm').click()
+  await expect(page.getByTestId('saved-bike')).toContainText('Invoice KTM')
+  await page.goto('/history')
+  await expect(page.getByTestId('history-service')).toHaveCount(1)
+})
