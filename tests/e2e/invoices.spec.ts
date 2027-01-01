@@ -136,3 +136,41 @@ test('another bike picked while Change still loads the saved one: a late answer 
   await page.getByTestId('confirm').click()
   await expect(page.getByTestId('saved-bike')).toContainText('Second bike')
 })
+
+test('Change keeps the saved item links when the readings fail to load', async ({ page }) => {
+  const { ktm, docUrl, lines } = await reviewWithTwoBikes(page)
+  await page.getByTestId('confirm').click()
+  await page.waitForURL(`/bikes/${ktm}`)
+
+  await page.route(`**/api/readings/${ktm}`, (route) => route.fulfill({ status: 503, body: '{}' }))
+  await page.goto(docUrl)
+  await page.getByTestId('change').click()
+  await expect(page.getByTestId('confirm')).toBeEnabled()
+  await expect(lines.nth(2).getByTestId('item-chip')).toHaveText(['Wheel bearings ×'])
+  await page.getByTestId('inv-garage').fill('Moto Braga')
+  await page.getByTestId('confirm').click()
+  await expect(page.getByTestId('supplier-name')).toHaveText('Moto Braga')
+  await page.goto('/history')
+  await expect(page.getByTestId('history-service')).toHaveCount(1)
+})
+
+test('Change closes with a reason when the bike cannot load, and works on the next try', async ({ page, browser }) => {
+  const { ktm, docUrl } = await reviewWithTwoBikes(page)
+  await page.getByTestId('confirm').click()
+  await page.waitForURL(`/bikes/${ktm}`)
+
+  // The rider's other phone: signed in, with no synced copy of the bike to fall back on.
+  const context = await browser.newContext({ storageState: await page.context().storageState() })
+  const other = await context.newPage()
+  await other.route(`**/api/bikes/${ktm}`, (route) => route.abort())
+  await other.goto(docUrl)
+  await other.getByTestId('change').click()
+  await expect(other.getByTestId('inv-error')).toContainText('try again when you')
+  await expect(other.getByTestId('saved-lines')).toBeVisible()
+
+  await other.unroute(`**/api/bikes/${ktm}`)
+  await other.getByTestId('change').click()
+  await expect(other.getByTestId('inv-line').nth(2).getByTestId('item-chip')).toHaveText(['Wheel bearings ×'])
+  await expect(other.getByTestId('confirm')).toBeEnabled()
+  await context.close()
+})

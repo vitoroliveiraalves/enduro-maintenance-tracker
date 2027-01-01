@@ -208,22 +208,25 @@ async function loadBike() {
   if (!bikeId.value) return
   const turn = ++bikeLoad
   bikeLoading.value = true
-  let found: Item[] = []
-  let foundReadings: Reading[] = []
-  try {
-    const [detail, rd] = await Promise.all([
-      get<{ items: Item[] }>(`/api/bikes/${bikeId.value}`),
-      get<Reading[]>(`/api/readings/${bikeId.value}`),
-    ])
-    found = detail.items.map((i) => ({ id: i.id, name: itemLabel(i.name) }))
-    foundReadings = rd
-  } catch {
-    // nothing to suggest from
-  }
+  let failed: unknown = null
+  const [detail, rd] = await Promise.all([
+    get<{ items: Item[] }>(`/api/bikes/${bikeId.value}`).catch((e: unknown) => {
+      failed = e ?? true
+      return null
+    }),
+    // Only used to fill in the meters, and with no offline copy: without them the items still count.
+    get<Reading[]>(`/api/readings/${bikeId.value}`).catch((): Reading[] => []),
+  ])
   if (turn !== bikeLoad) return
   bikeLoading.value = false
-  items.value = found
-  readings.value = foundReadings
+  items.value = detail?.items.map((i) => ({ id: i.id, name: itemLabel(i.name) })) ?? []
+  readings.value = rd
+  if (failed && keepItemsOf === bikeId.value) {
+    // The saved item links can't be shown or checked, and saving without them would undo the service.
+    cancelChange()
+    error.value = errorMessage(failed, t.value.review.bikeFailed, true)
+    return
+  }
   if (keepItemsOf === bikeId.value) {
     keepItemsOf = ''
     for (const l of lines.value) l.itemIds = l.itemIds.filter((x) => items.value.some((i) => i.id === x))

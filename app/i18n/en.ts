@@ -1161,6 +1161,7 @@ export const en = {
     and: ' and ',
     readFailed: 'Could not start reading. Try again.',
     pickBike: 'Pick a vehicle.',
+    bikeFailed: 'Could not load the vehicle. Try again.',
     oneLine: 'Add at least one line.',
     lineDesc: (n: number) => `Line ${n}: add a description.`,
     lineAmount: (n: number) => `Line ${n}: enter the amount, like 24,90.`,

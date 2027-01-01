@@ -1262,6 +1262,7 @@ export const pt: Messages = {
     and: ' e ',
     readFailed: 'Não foi possível começar a leitura. Tente de novo.',
     pickBike: 'Escolha um veículo.',
+    bikeFailed: 'Não foi possível carregar o veículo. Tente de novo.',
     oneLine: 'Junte pelo menos uma linha.',
     lineDesc: (n) => `Linha ${n}: junte uma descrição.`,
     lineAmount: (n) => `Linha ${n}: indique o valor, por exemplo 24,90.`,
