@@ -1161,6 +1161,7 @@ export const en = {
     and: ' and ',
     readFailed: 'Could not start reading. Try again.',
     pickBike: 'Pick a vehicle.',
+    removedBike: (name: string) => `${name} (removed)`,
     bikeFailed: 'Could not load the vehicle. Try again.',
     bikeItemsFailed: "Couldn't load this vehicle's items. You can save once they load.",
     oneLine: 'Add at least one line.',

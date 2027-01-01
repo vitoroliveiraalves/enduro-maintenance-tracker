@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { db } from '../../../server/db/client'
-import { categories, documentFiles, documents, expenseItems, expenses, partMovements, parts, serviceItems, services, user } from '../../../server/db/schema'
+import { categories, documentFiles, documents, expenseItems, expenses, maintenanceItems, partMovements, parts, serviceItems, services, user } from '../../../server/db/schema'
 import type { Bike, Document } from '../../../server/db/schema'
 import { DEFAULT_CATEGORIES } from '../../../server/utils/categories-seed'
-import { createBike, itemRows } from '../../../server/utils/bikes'
+import { createBike, itemRows, patchBike, patchItem } from '../../../server/utils/bikes'
 import { confirmInvoice, deleteDocument, savedForm, stockWarnings } from '../../../server/utils/invoice-confirm'
 import { listDocuments } from '../../../server/utils/invoice-list'
 import { applyMovement } from '../../../server/utils/parts'
@@ -67,6 +67,19 @@ describe('changing a saved invoice', () => {
     expect((await db.select().from(expenseItems)).map((s) => s.itemId)).toEqual([chain])
     expect(await db.select().from(partMovements)).toHaveLength(1)
     expect((await db.select().from(parts))[0]!.qtyHundredths).toBe(300)
+  })
+
+  it('the form still names a bike and an item removed since, and saving them again keeps the service', async () => {
+    const doc = await makeDoc()
+    await confirmInvoice(doc, ktm, body(ktm.id, [oilLine(), oilLine(900)]))
+    await patchItem((await db.select().from(maintenanceItems).where(eq(maintenanceItems.id, gearbox)))[0]!, uid, { archived: true })
+    const removed = await patchBike(ktm, { archived: true })
+    const form = (await savedForm(await fresh(doc.id)))!
+    expect(form.bike).toEqual({ id: ktm.id, name: 'KTM', meters: 'hours_km' })
+    expect(form.items).toEqual([{ id: gearbox, name: 'Gearbox oil' }])
+    await confirmInvoice(await fresh(doc.id), removed, body(ktm.id, form.lines.map(({ shelf: _, ...l }) => l), { replace: true }))
+    expect((await db.select().from(services)).map((s) => s.bikeId)).toEqual([ktm.id])
+    expect((await db.select().from(serviceItems)).map((s) => s.itemId)).toEqual([gearbox])
   })
 
   it('a replace that fails totals or validation leaves the saved invoice exactly as it was', async () => {

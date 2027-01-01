@@ -29,6 +29,8 @@ type Doc = {
 }
 type SavedForm = {
   bikeId: string | null
+  bike: { id: string; name: string; meters: BikeMeters } | null
+  items: Item[]
   at: string
   hoursTenths: number | null
   km: number | null
@@ -97,7 +99,13 @@ const nif = ref('')
 const number = ref('')
 const at = ref(todayLocal())
 const bikeId = ref('')
-const bikeMeters = computed<BikeMeters>(() => bikes.value.find((b) => b.id === bikeId.value)?.meters ?? 'hours_km')
+/** The bikes to pick from; while changing a saved invoice also its own bike, even if it was removed since. */
+const bikeOptions = computed(() => {
+  const list = bikes.value.map((b) => ({ id: b.id, name: b.name, meters: b.meters }))
+  const own = changing.value ? doc.value?.form?.bike : null
+  return own && !list.some((b) => b.id === own.id) ? [...list, { ...own, name: t.value.review.removedBike(own.name) }] : list
+})
+const bikeMeters = computed<BikeMeters>(() => bikeOptions.value.find((b) => b.id === bikeId.value)?.meters ?? 'hours_km')
 const hasHours = computed(() => countsHours(bikeMeters.value))
 const hasKm = computed(() => countsKm(bikeMeters.value))
 const hoursText = ref('')
@@ -223,7 +231,10 @@ async function loadBike() {
   ])
   if (turn !== bikeLoad) return
   bikeLoading.value = false
-  items.value = detail?.items.map((i) => ({ id: i.id, name: itemLabel(i.name) })) ?? []
+  // Items removed since the invoice was saved are not in the bike's list, but its lines still point at them.
+  const own = changing.value && doc.value?.form?.bikeId === bikeId.value ? doc.value.form.items : []
+  const list = detail?.items ?? []
+  items.value = [...list, ...own.filter((o) => !list.some((i) => i.id === o.id))].map((i) => ({ id: i.id, name: itemLabel(i.name) }))
   readings.value = rd
   if (failed && keepItemsOf === bikeId.value) {
     // The saved item links can't be shown or checked, and saving without them would undo the service.
@@ -379,7 +390,7 @@ async function startChange() {
     }),
   )
   changing.value = true
-  const target = f.bikeId && bikes.value.some((b) => b.id === f.bikeId) ? f.bikeId : bikeId.value
+  const target = f.bikeId && bikeOptions.value.some((b) => b.id === f.bikeId) ? f.bikeId : bikeId.value
   keepItemsOf = target
   if (bikeId.value === target) await loadBike()
   else bikeId.value = target
@@ -512,7 +523,7 @@ async function confirm(accept?: 'totals' | 'reading' | 'updateReading') {
     if (didUpdateReading) void store.fetchBikes().catch(() => {})
     if (changing.value) {
       useToast().show(r.changed(out.length, money(out.reduce((sum, l) => sum + l.amountCents, 0))))
-      store.setLast(bikeId.value)
+      if (bikes.value.some((b) => b.id === bikeId.value)) store.setLast(bikeId.value)
       changing.value = false
       formFor = null
       await load()
@@ -696,14 +707,14 @@ async function discard() {
             <!-- Bike and meters at the time -->
             <section class="rounded-2xl bg-surface border border-track p-4 lg:p-5">
               <h2 class="font-semibold text-white">{{ t.review.bike }}</h2>
-              <p v-if="!bikes.length" class="mt-2 text-sm text-muted">
+              <p v-if="!bikeOptions.length" class="mt-2 text-sm text-muted">
                 <NuxtLink to="/bikes/new" class="text-accent-text underline">{{ t.review.addBike }}</NuxtLink>{{ t.review.addBikeFirst }}
               </p>
               <template v-else>
                 <label :class="[label, 'mt-3']">
                   {{ t.review.bike }}
                   <select v-model="bikeId" data-testid="inv-bike" :class="field">
-                    <option v-for="b in bikes" :key="b.id" :value="b.id">{{ b.name }}</option>
+                    <option v-for="b in bikeOptions" :key="b.id" :value="b.id">{{ b.name }}</option>
                   </select>
                 </label>
                 <div class="mt-3 grid gap-2.5" :class="hasHours && hasKm ? 'grid-cols-2' : 'grid-cols-1'">
@@ -902,7 +913,7 @@ async function discard() {
             <button
               type="button"
               class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60 active:scale-95 transition-transform"
-              :disabled="busy || !bikeReady || !bikes.length"
+              :disabled="busy || !bikeReady || !bikeOptions.length"
               data-testid="confirm"
               @click="confirm()"
             >

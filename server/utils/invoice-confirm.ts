@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm'
 import { createError } from 'h3'
 import { db } from '../db/client'
-import { documents, expenseItems, expenses, partMovements, parts, services } from '../db/schema'
+import { bikes, documents, expenseItems, expenses, maintenanceItems, partMovements, parts, services } from '../db/schema'
 import type { Bike, Document, Part } from '../db/schema'
 import { cleanDate, countedMeters, isObj, str } from './bikes'
 import { bad, isUuid, uuid } from './validate'
@@ -215,6 +215,9 @@ export async function deleteDocument(doc: Document) {
 
 export type SavedForm = {
   bikeId: string | null
+  /** The saved bike and the linked items, removed (archived) ones too: the bike lists leave those out. */
+  bike: { id: string; name: string; meters: Bike['meters'] } | null
+  items: Array<{ id: string; name: string }>
   at: string
   hoursTenths: number | null
   km: number | null
@@ -241,8 +244,21 @@ export async function savedForm(doc: Document): Promise<SavedForm | null> {
     .innerJoin(parts, eq(partMovements.partId, parts.id))
     .where(own.movement)
   const [svc] = await db.select().from(services).where(own.service)
+  const bikeId = exp[0]?.bikeId ?? svc?.bikeId ?? null
+  const [bike] = bikeId
+    ? await db.select({ id: bikes.id, name: bikes.name, meters: bikes.meters }).from(bikes).where(and(eq(bikes.id, bikeId), eq(bikes.userId, doc.userId)))
+    : []
+  const itemIds = [...new Set(links.map((l) => l.itemId))]
+  const items = itemIds.length
+    ? await db
+        .select({ id: maintenanceItems.id, name: maintenanceItems.name })
+        .from(maintenanceItems)
+        .where(and(inArray(maintenanceItems.id, itemIds), eq(maintenanceItems.userId, doc.userId)))
+    : []
   return {
-    bikeId: exp[0]?.bikeId ?? svc?.bikeId ?? null,
+    bikeId,
+    bike: bike ?? null,
+    items,
     at: exp[0]?.at ?? svc?.at ?? doc.issuedAt ?? '',
     hoursTenths: svc?.hoursTenths ?? null,
     km: svc?.km ?? null,

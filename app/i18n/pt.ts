@@ -1262,6 +1262,7 @@ export const pt: Messages = {
     and: ' e ',
     readFailed: 'Não foi possível começar a leitura. Tente de novo.',
     pickBike: 'Escolha um veículo.',
+    removedBike: (name) => `${name} (removido)`,
     bikeFailed: 'Não foi possível carregar o veículo. Tente de novo.',
     bikeItemsFailed: 'Não foi possível carregar os itens deste veículo. Pode guardar assim que carregarem.',
     oneLine: 'Junte pelo menos uma linha.',

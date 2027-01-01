@@ -202,3 +202,25 @@ test('a bike picked in Change that cannot load holds Save until it does, so its 
   await page.goto('/history')
   await expect(page.getByTestId('history-service')).toHaveCount(1)
 })
+
+for (const what of ['bike', 'item'] as const) {
+  test(`changing an invoice after its ${what} was removed keeps its bike and its service`, async ({ page }) => {
+    const { ktm, docUrl, lines } = await reviewWithTwoBikes(page)
+    await page.getByTestId('confirm').click()
+    await page.waitForURL(`/bikes/${ktm}`)
+    const { items } = (await (await page.request.get(`/api/bikes/${ktm}`)).json()) as { items: Array<{ id: string }> }
+    const removed = await page.request.patch(what === 'bike' ? `/api/bikes/${ktm}` : `/api/items/${items[0]!.id}`, { data: { archived: true } })
+    expect(removed.ok()).toBeTruthy()
+
+    await page.goto(docUrl)
+    await page.getByTestId('change').click()
+    await expect(page.getByTestId('inv-bike').locator('option:checked')).toHaveText(what === 'bike' ? 'Invoice KTM (removed)' : 'Invoice KTM')
+    await expect(lines.nth(2).getByTestId('item-chip')).toHaveText(['Wheel bearings ×'])
+    await page.getByTestId('inv-garage').fill('Moto Braga')
+    await page.getByTestId('confirm').click()
+    await expect(page.getByTestId('supplier-name')).toHaveText('Moto Braga')
+    await expect(page.getByTestId('saved-bike')).toHaveAttribute('href', `/bikes/${ktm}`)
+    const services = (await (await page.request.get('/api/services')).json()) as Array<{ bikeId: string }>
+    expect(services.map((s) => s.bikeId)).toEqual([ktm])
+  })
+}
