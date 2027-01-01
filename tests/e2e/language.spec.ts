@@ -30,7 +30,7 @@ test.describe('a Portuguese phone', () => {
     const { id } = await res.json()
     await page.goto(`/bikes/${id}`)
     await expect(page.getByTestId('hours-value')).toHaveText(/^\d+,\d h$/)
-    await expect(page.getByTestId('log-ride')).toContainText('Registar saída')
+    await expect(page.getByTestId('log-ride')).toHaveText('+ Atualizar contadores')
     // A template item stored in English (a bike added in English) reads in Portuguese
     await expect(page.getByTestId('item-row').first()).toContainText('Óleo da caixa')
 

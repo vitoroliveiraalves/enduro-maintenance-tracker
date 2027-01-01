@@ -118,7 +118,10 @@ const askDiscard = ref(false)
 // Changing a saved invoice: the review form, filled with what is saved; Save replaces it in one go.
 const changing = ref(false)
 const askDelete = ref(false)
-let keepItems = false // the first item load after filling keeps the saved item links
+let keepItemsOf = '' // the bike whose saved item links (and meters) its next load keeps
+/** The picked bike's items and readings are on their way: until then the lines still point at the last bike's. */
+const bikeLoading = ref(false)
+let bikeLoad = 0 // only the latest load counts; a late answer for another bike is dropped
 let confirmClientId = crypto.randomUUID()
 let readingClientId = crypto.randomUUID()
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -203,19 +206,26 @@ function fillForm() {
 
 async function loadBike() {
   if (!bikeId.value) return
+  const turn = ++bikeLoad
+  bikeLoading.value = true
+  let found: Item[] = []
+  let foundReadings: Reading[] = []
   try {
     const [detail, rd] = await Promise.all([
       get<{ items: Item[] }>(`/api/bikes/${bikeId.value}`),
       get<Reading[]>(`/api/readings/${bikeId.value}`),
     ])
-    items.value = detail.items.map((i) => ({ id: i.id, name: itemLabel(i.name) }))
-    readings.value = rd
+    found = detail.items.map((i) => ({ id: i.id, name: itemLabel(i.name) }))
+    foundReadings = rd
   } catch {
-    items.value = []
-    readings.value = []
+    // nothing to suggest from
   }
-  if (keepItems) {
-    keepItems = false
+  if (turn !== bikeLoad) return
+  bikeLoading.value = false
+  items.value = found
+  readings.value = foundReadings
+  if (keepItemsOf === bikeId.value) {
+    keepItemsOf = ''
     for (const l of lines.value) l.itemIds = l.itemIds.filter((x) => items.value.some((i) => i.id === x))
   } else {
     // Item ids belong to one bike: suggest again for the new one.
@@ -249,7 +259,10 @@ function clearReadingPrompt() {
 }
 
 watch(bikeId, () => {
-  if (!keepItems) metersTouched.value = false // another bike's hours/km mean nothing here
+  if (keepItemsOf !== bikeId.value) {
+    keepItemsOf = ''
+    metersTouched.value = false // another bike's hours/km mean nothing here
+  }
   clearReadingPrompt()
   return loadBike()
 })
@@ -263,8 +276,7 @@ onMounted(async () => {
     const [b, c] = await Promise.all([get<BikeSummary[]>('/api/bikes'), get<Category[]>('/api/categories')])
     bikes.value = b
     categories.value = c
-    bikeId.value = (b.find((x) => x.id === store.lastBikeId) ?? b[0])?.id ?? ''
-    await loadBike()
+    bikeId.value = (b.find((x) => x.id === store.lastBikeId) ?? b[0])?.id ?? '' // its watcher loads the bike
   } catch {
     // the doc itself may still load; confirm will explain what's missing
   }
@@ -358,14 +370,14 @@ async function startChange() {
   )
   changing.value = true
   const target = f.bikeId && bikes.value.some((b) => b.id === f.bikeId) ? f.bikeId : bikeId.value
-  keepItems = true
+  keepItemsOf = target
   if (bikeId.value === target) await loadBike()
   else bikeId.value = target
   if (lines.value.some((l) => l.shelf)) void setShelf(lines.value.find((l) => l.shelf)!, true)
 }
 function cancelChange() {
   changing.value = false
-  keepItems = false
+  keepItemsOf = ''
   error.value = ''
   mismatch.value = null
   readingWarn.value = null
@@ -420,7 +432,7 @@ async function retryRead() {
 }
 
 async function confirm(accept?: 'totals' | 'reading' | 'updateReading') {
-  if (busy.value) return
+  if (busy.value || bikeLoading.value) return
   error.value = ''
   if (!accept) {
     mismatch.value = null
@@ -837,12 +849,12 @@ async function discard() {
 
             <div v-if="mismatch !== null" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="totals-mismatch">
               <p class="text-warn-text">{{ t.review.mismatch(money(Math.abs(mismatch)), mismatch < 0) }}</p>
-              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="force-save" @click="confirm('totals')">{{ t.review.saveAnyway }}</button>
+              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy || bikeLoading" data-testid="force-save" @click="confirm('totals')">{{ t.review.saveAnyway }}</button>
             </div>
             <div v-if="readingWarn" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="above-reading">
               <p class="text-warn-text">{{ readingWarn }}</p>
               <p class="mt-1 text-muted">{{ t.review.aboveReading }}</p>
-              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy" data-testid="force-reading" @click="confirm('reading')">{{ t.review.saveAnyway }}</button>
+              <button type="button" class="mt-2 rounded-lg bg-warn px-3 py-1.5 font-semibold text-on-warn active:scale-95" :disabled="busy || bikeLoading" data-testid="force-reading" @click="confirm('reading')">{{ t.review.saveAnyway }}</button>
             </div>
             <div v-if="latestPrompt && latestDisplay" role="alert" class="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm" data-testid="above-latest-reading">
               <p class="font-semibold text-warn-text">{{ t.markDone.aboveLatestTitle(latestDisplay.entered, latestDisplay.current) }}</p>
@@ -854,7 +866,7 @@ async function discard() {
                 <button
                   type="button"
                   class="min-h-11 flex-1 rounded-lg bg-accent px-3 py-2 font-bold text-on-accent active:scale-95 disabled:opacity-60"
-                  :disabled="busy"
+                  :disabled="busy || bikeLoading"
                   data-testid="confirm-update-reading"
                   @click="confirm('updateReading')"
                 >
@@ -876,7 +888,7 @@ async function discard() {
             <button
               type="button"
               class="mt-4 w-full rounded-xl bg-accent py-3.5 text-base font-bold text-on-accent disabled:opacity-60 active:scale-95 transition-transform"
-              :disabled="busy || !bikes.length"
+              :disabled="busy || bikeLoading || !bikes.length"
               data-testid="confirm"
               @click="confirm()"
             >

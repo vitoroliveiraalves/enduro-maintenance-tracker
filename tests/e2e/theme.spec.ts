@@ -37,7 +37,7 @@ test('the tricolor is the default; Settings switches to Stamped Steel and back, 
 test('the Garage header carries the tyre mark (red rim ring in the default look)', async ({ page }) => {
   await signUpFresh(page)
   await page.goto('/')
-  const mark = page.getByTestId('brand-mark')
+  const mark = page.getByRole('main').getByTestId('brand-mark') // the desktop sidebar has its own
   await expect(mark).toBeVisible()
   await expect(mark.locator('rect')).toHaveCount(34)
   const ring = mark.locator('circle').nth(1)

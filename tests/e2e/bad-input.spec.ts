@@ -243,10 +243,14 @@ test('bad input is a 400/404, never a 500', async ({ request }) => {
   cases.push(['get', '/api/admin/users', null, 404], ['patch', `/api/admin/users/${uuid()}`, { aiEnabled: false }, 404], ['patch', '/api/admin/users/nope', { aiEnabled: false }, 404])
 
   const failures: string[] = []
-  for (const [method, url, data, expected] of cases) {
-    const res = await request.fetch(url, { method, ...(data === null ? {} : { data }) })
-    if (res.status() !== expected) failures.push(`${method.toUpperCase()} ${url} ${JSON.stringify(data)} → ${res.status()} (want ${expected})`)
-  }
+  // The cases don't depend on each other: a few at a time, or hundreds of round trips in a row outlast the test on a busy machine.
+  const queue = cases.values()
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (const [method, url, data, expected] of queue) {
+      const res = await request.fetch(url, { method, ...(data === null ? {} : { data }) })
+      if (res.status() !== expected) failures.push(`${method.toUpperCase()} ${url} ${JSON.stringify(data)} → ${res.status()} (want ${expected})`)
+    }
+  }))
   // Voice (multipart): nothing to hear, too long, broken history or zone, not a WAV.
   const voiceBad: Array<Record<string, string | { name: string; mimeType: string; buffer: Buffer }>> = [
     {}, { transcript: 'x'.repeat(3000) }, { transcript: 'ok', history: '{nope' }, { transcript: 'ok', history: '[1,2,3,4]' },
