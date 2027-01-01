@@ -17,6 +17,13 @@ Nuxt 4 SPA (`ssr: false`) PWA for enduro bike maintenance and costs. Postgres + 
 
 Loop fix and rerun until all pass; if one is N/A, say why in the commit body.
 
+How to do each step well: the [verify](.claude/skills/verify/SKILL.md) skill.
+
+## Workflow
+- New feature: the [feature](.claude/skills/feature/SKILL.md) skill (spec in `docs/superpowers/specs/`, explicit yes, then build). Habits and gotchas: `docs/team/conventions.md`; add lasting ones there.
+- `/team` (only a person starts it) runs the agent team from priorities to `main`: `docs/team/agent-team.md`, roles in `.claude/agents/`. Its rounds wait for a yes before pushing.
+- While other agents or worktrees are running, run tests through `scripts/e2e-queue.sh` (`--unit`, `--open`, `--no-build`): runs share port 3210 and the test databases.
+
 ## Code rules
 - **API calls from UI code go through `useApi()`** (`app/composables/useApi.ts`): `get(url)` (network first, cached screens fall back to the last synced copy after 4 s) and `mutate(url, body, opts)`. Never `$fetch` from pages/components. Writes are online-only by default; queueing in the offline outbox is opt-in with `{ queue: true }`, and only for readings, services, expenses, reminders, bike/item create/patch, shelf parts (create, patch, movements) and shopping entries (create, patch).
 - **Server input validation uses `server/utils/validate.ts`** (`day`, `timestamp`, `uuid`, `int` and their `is*` forms). Bad input is a 400 (bad id in the path: 404), never a 500; `tests/e2e/bad-input.spec.ts` covers every route — add new routes to it.

@@ -11,6 +11,7 @@ test-results
 playwright-report
 tests
 docs
+.claude
 .env
 .env.*
 !.env.example
